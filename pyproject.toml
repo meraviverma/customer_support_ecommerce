@@ -1,0 +1,20 @@
+[project]
+name = "customer-support-ecommerce"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Ravi", email = "ravi.verma278@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.168.5",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[project.scripts]
+customer-support-ecommerce = "customer_support_ecommerce:main"
+
+[build-system]
+requires = ["uv_build>=0.11.8,<0.12.0"]
+build-backend = "uv_build"
