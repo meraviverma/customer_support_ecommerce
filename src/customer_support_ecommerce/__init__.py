@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from customer-support-ecommerce!")
+"""Support Copilot: AI customer support for e-commerce."""
