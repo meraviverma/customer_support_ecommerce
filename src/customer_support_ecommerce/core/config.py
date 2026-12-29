@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     env: Literal["local", "dev", "staging", "prod"] = "local"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     llm_provider: Literal["fake", "anthropic", "huggingface"] = "fake"
+    log_json: bool = True
 
 
 @lru_cache
