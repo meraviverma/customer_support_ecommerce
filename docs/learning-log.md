@@ -57,6 +57,32 @@ What was built in each step, why it was done that way, and what went wrong.
 
 ---
 
+## Step 3: Configuration from environment variables
+
+### What we did
+- Added `pydantic-settings` and a typed `Settings` class in `core/config.py`.
+- Settings come from `APP_*` environment variables, or a local `.env` file.
+- Added a `/ready` endpoint that reports the environment and LLM provider.
+- Added `.env.example` (committed) and `.env` (git-ignored).
+- Wrote tests for defaults, environment overrides and invalid values.
+
+### What we learned
+| Concept | Why it matters |
+| --- | --- |
+| **12-factor config** | Config and secrets live in the environment, not in code, so the same code runs locally, in CI and in production. |
+| **`env_prefix="APP_"`** | Avoids clashes with other programs' variables. |
+| **`Literal[...]` types** | Only allowed values pass; a typo like `production` fails at startup (**fail fast**). |
+| **Safe defaults** | The app and tests run with no setup (`fake` LLM, `local` env). |
+| **`@lru_cache` on `get_settings()`** | The environment is read once and the same object is reused. |
+| **`.env` vs `.env.example`** | `.env.example` documents settings and is committed; `.env` holds real values and keys and is never committed. |
+| **Liveness vs readiness** | `/health`: is it alive (restart if not)? `/ready`: can it serve traffic (stop routing if not)? |
+| **`monkeypatch`** | Sets environment variables for one test only, then restores them. |
+| **`Settings(_env_file=None)`** | Tests ignore the developer's personal `.env`, so results are the same on every machine. |
+| **`pytest.raises`** | Asserts that an error *does* happen. |
+| **`pytest -v`** | Lists every test by name; check the count, not only that nothing failed. |
+
+---
+
 ## Problems we hit and how we fixed them
 
 | Problem | Cause | Fix | Lesson |
@@ -66,6 +92,9 @@ What was built in each step, why it was done that way, and what went wrong.
 | Notes written in README.md | Used the README as a notepad | Replaced it with a proper project README | The README is the project's public front page. |
 | `ModuleNotFoundError: No module named 'customer_support_ecommerce'` | Tests ran with the global Python 3.10 instead of the project's `.venv` (the traceback paths showed `Python310`) | Always use `uv run pytest`; select `.venv` as the VS Code interpreter | For "module not found" on your own package, first check **which Python** is running. |
 | `StarletteDeprecationWarning: ... install httpx2 instead` | Starlette's TestClient now prefers httpx2 | `uv remove --dev httpx` then `uv add --dev httpx2` | Treat warnings as future errors; keep test output clean. |
+| `No module named 'customer_support_ecommerce.core'` | `core/` created at the project root, without `__init__.py` | Moved it into `src/customer_support_ecommerce/` and added `__init__.py` | The import path mirrors the folder path; check with `tree src /F`. |
+| `uv add httpx2` put it in app dependencies | Forgot `--dev` | `uv remove httpx2` + `uv add --dev httpx2` | Test and lint tools always go in `--dev`. |
+| 4 passed instead of 5 | Forgot to add the `/ready` test | Added `test_ready_reports_environment` | Check the number of tests, not just "no failures". |
 
 ---
 
