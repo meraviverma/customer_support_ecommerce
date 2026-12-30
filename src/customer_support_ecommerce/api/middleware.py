@@ -1,4 +1,4 @@
-"""Middleware that gives every request an id and logs it."""
+"""Request middleware: ids, access logs and safe handling of unexpected errors."""
 
 import logging
 import time
@@ -6,8 +6,9 @@ import uuid
 
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
+from customer_support_ecommerce.core.errors import error_body
 from customer_support_ecommerce.core.logging import request_id_ctx
 
 logger = logging.getLogger("customer_support_ecommerce.access")
@@ -24,7 +25,7 @@ def _clean_request_id(value: str | None) -> str:
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
-    """Assign a request id, time the request and write one access log line."""
+    """Assign a request id, log the request and turn bugs into safe 500s."""
 
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
@@ -33,7 +34,18 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         token = request_id_ctx.set(request_id)
         start = time.perf_counter()
         try:
-            response = await call_next(request)
+            try:
+                response = await call_next(request)
+            except Exception:
+                # A bug escaped our code. Log the full stack trace (with the
+                # request id), but never send internal details to the client.
+                logger.exception("unhandled_error")
+                response = JSONResponse(
+                    status_code=500,
+                    content=error_body(
+                        "internal_error", "Something went wrong. Please try again."
+                    ),
+                )
             latency_ms = round((time.perf_counter() - start) * 1000, 1)
             response.headers[REQUEST_ID_HEADER] = request_id
             logger.info(
