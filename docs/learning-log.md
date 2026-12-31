@@ -20,6 +20,7 @@ interview questions with model answers.
 - [Step 2: First endpoint and first test](#step-2-first-endpoint-and-first-test)
 - [Step 3: Configuration from environment variables](#step-3-configuration-from-environment-variables)
 - [Step 4: Structured logging with request ids](#step-4-structured-logging-with-request-ids)
+- [Step 5: Error handling](#step-5-error-handling)
 - [All mistakes and fixes](#all-mistakes-and-fixes)
 - [Command cheat sheet](#command-cheat-sheet)
 - [Interview talking points](#interview-talking-points)
@@ -1054,6 +1055,391 @@ uploaded files, and later, text the LLM reads) is untrusted and must be validate
 
 ---
 
+## Step 5: Error handling
+
+### Goal
+
+Every error the API returns has **one shape**, carries the **request id**, and
+**never leaks internals** (stack traces, secrets, paths) to the client.
+
+Before this step, errors came in three different shapes:
+
+| What went wrong | What the client got |
+| --- | --- |
+| Unknown URL | `{"detail": "Not Found"}` |
+| Bad input | `{"detail": [{"type": "int_parsing", "loc": [...], ...}]}` |
+| A bug in the code | `Internal Server Error` as plain text |
+
+After this step, every error looks like:
+
+```json
+{"error": {"code": "not_found", "message": "Order A123 not found.", "request_id": "edadf227..."}}
+```
+
+- `code`: stable and machine-readable (the frontend can write `if code == "not_found"`).
+- `message`: human-readable.
+- `request_id`: support can find the logs immediately.
+
+### How errors flow
+
+```
+Request
+  │
+  ▼
+RequestContextMiddleware ── sets request id
+  │   catches UNEXPECTED errors (bugs) ─▶ logs full stack trace
+  │                                      ─▶ returns safe 500 JSON
+  ▼
+FastAPI exception handlers ── EXPECTED errors:
+  │   AppError (e.g. NotFoundError)   ─▶ 404 / 503 ... JSON
+  │   RequestValidationError          ─▶ 422 JSON
+  │   HTTPException (unknown route)   ─▶ 404 JSON
+  ▼
+Your endpoint
+```
+
+| Kind | Examples | Handled by | Logged as |
+| --- | --- | --- | --- |
+| **Expected** | Order not found, bad input, LLM provider down | Exception handlers | `warning` (normal business) |
+| **Unexpected** | A bug: attribute of `None`, division by zero | Middleware | `exception` (error + full stack trace) |
+
+### 5.1 `src/customer_support_ecommerce/core/errors.py`
+
+```python
+"""One consistent error format for every failure the API returns.
+
+Every error response looks like this, so clients handle errors in one place:
+
+    {"error": {"code": "not_found", "message": "...", "request_id": "..."}}
+"""
+
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from customer_support_ecommerce.core.logging import request_id_ctx
+
+logger = logging.getLogger(__name__)
+
+
+class AppError(Exception):
+    """Base class for errors we raise on purpose, with a stable code and status."""
+
+    status_code: int = 500
+    code: str = "internal_error"
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class NotFoundError(AppError):
+    """A requested resource (order, customer, document) does not exist."""
+
+    status_code = 404
+    code = "not_found"
+
+
+class LLMUnavailableError(AppError):
+    """The language model provider failed, timed out or is not configured."""
+
+    status_code = 503
+    code = "llm_unavailable"
+
+
+def error_body(code: str, message: str) -> dict[str, dict[str, str]]:
+    """Build the standard error payload, including the current request id."""
+    return {
+        "error": {"code": code, "message": message, "request_id": request_id_ctx.get()}
+    }
+
+
+async def _handle_app_error(_: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, AppError):  # narrows the type for the type checker
+        raise exc
+    logger.warning(
+        "app_error", extra={"fields": {"code": exc.code, "detail": exc.message}}
+    )
+    return JSONResponse(
+        status_code=exc.status_code, content=error_body(exc.code, exc.message)
+    )
+
+
+async def _handle_validation_error(_: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, RequestValidationError):
+        raise exc
+    first = exc.errors()[0] if exc.errors() else {}
+    location = ".".join(str(part) for part in first.get("loc", []))
+    message = f"{location}: {first.get('msg', 'invalid request')}"
+    return JSONResponse(
+        status_code=422, content=error_body("validation_error", message)
+    )
+
+
+async def _handle_http_error(_: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, StarletteHTTPException):
+        raise exc
+    code = "not_found" if exc.status_code == 404 else "http_error"
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=error_body(code, str(exc.detail)),
+        headers=exc.headers,
+    )
+
+
+def register_error_handlers(app: FastAPI) -> None:
+    """Register handlers for expected errors.
+
+    Unexpected errors (bugs) are caught in RequestContextMiddleware instead.
+    """
+    app.add_exception_handler(AppError, _handle_app_error)
+    app.add_exception_handler(RequestValidationError, _handle_validation_error)
+    app.add_exception_handler(StarletteHTTPException, _handle_http_error)
+```
+
+| Part | What it does and why |
+| --- | --- |
+| `class AppError(Exception)` | Our own **exception hierarchy**: every error raised on purpose has a fixed `status_code` and `code`. |
+| `NotFoundError(AppError)` | A **subclass** overriding two class attributes; a new error type takes 3 lines. |
+| `LLMUnavailableError` | 503 = "service unavailable"; ready for when real LLMs are added. |
+| `super().__init__(message)` | Calls the parent `Exception` constructor, so `str(error)` and tracebacks show the message. |
+| `error_body()` | The single place that defines the error shape: change it once, every error changes. |
+| Handlers take `exc: Exception` | FastAPI's typing requires that signature. `if not isinstance(...): raise exc` **narrows** the type so the type checker knows `exc.code` exists. Unlike `assert`, it can't be switched off with `python -O`. |
+| `_handle_validation_error` | Turns Pydantic's long error list into one line, e.g. `query.limit: Input should be a valid integer...`. `loc` = location (`query`, `body`, `path`) + field name. |
+| `StarletteHTTPException` | Covers unknown routes (404) and wrong methods (405). FastAPI's `HTTPException` is a subclass of it, so one handler covers both. |
+| `headers=exc.headers` | Keeps headers some errors need (e.g. `Allow` on 405). |
+| `logger.warning` | Expected errors are normal events: no stack trace, no alert. |
+
+### 5.2 Middleware catches unexpected errors
+
+Only the inner `try / except` is new compared with Step 4:
+
+```python
+"""Request middleware: ids, access logs and safe handling of unexpected errors."""
+
+import logging
+import time
+import uuid
+
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+
+from customer_support_ecommerce.core.errors import error_body
+from customer_support_ecommerce.core.logging import request_id_ctx
+
+logger = logging.getLogger("customer_support_ecommerce.access")
+
+REQUEST_ID_HEADER = "X-Request-ID"
+MAX_REQUEST_ID_LENGTH = 64
+
+
+def _clean_request_id(value: str | None) -> str:
+    """Reuse a caller's id if it is safe; otherwise create a new one."""
+    if value and len(value) <= MAX_REQUEST_ID_LENGTH and value.replace("-", "").isalnum():
+        return value
+    return uuid.uuid4().hex
+
+
+class RequestContextMiddleware(BaseHTTPMiddleware):
+    """Assign a request id, log the request and turn bugs into safe 500s."""
+
+    async def dispatch(
+        self, request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
+        request_id = _clean_request_id(request.headers.get(REQUEST_ID_HEADER))
+        token = request_id_ctx.set(request_id)
+        start = time.perf_counter()
+        try:
+            try:
+                response = await call_next(request)
+            except Exception:
+                # A bug escaped our code. Log the full stack trace (with the
+                # request id), but never send internal details to the client.
+                logger.exception("unhandled_error")
+                response = JSONResponse(
+                    status_code=500,
+                    content=error_body(
+                        "internal_error", "Something went wrong. Please try again."
+                    ),
+                )
+            latency_ms = round((time.perf_counter() - start) * 1000, 1)
+            response.headers[REQUEST_ID_HEADER] = request_id
+            logger.info(
+                "request",
+                extra={
+                    "fields": {
+                        "method": request.method,
+                        "path": request.url.path,
+                        "status": response.status_code,
+                        "latency_ms": latency_ms,
+                    }
+                },
+            )
+            return response
+        finally:
+            request_id_ctx.reset(token)
+```
+
+| Part | Why |
+| --- | --- |
+| Catch bugs here, not in an exception handler | The middleware still knows the request id. A FastAPI handler for `Exception` runs in Starlette's outermost layer, after the id has been cleared, and the 500 would lose its id. |
+| `logger.exception(...)` | Logs at ERROR level **with** the stack trace; `JsonFormatter` puts it in `exc_info`. Developers see everything; clients see nothing internal. |
+| `except Exception`, never bare `except:` | A bare `except:` also catches `KeyboardInterrupt` and `SystemExit`, so Ctrl+C would stop working. |
+| Code after `except` runs for both cases | Even a 500 gets a request id header and an access log line. |
+
+### 5.3 `main.py`: register the handlers
+
+```python
+from customer_support_ecommerce.core.errors import register_error_handlers
+...
+    app = FastAPI(title=settings.app_name, version="0.1.0")
+    app.add_middleware(RequestContextMiddleware)
+    register_error_handlers(app)
+```
+
+### 5.4 Tests: `tests/test_errors.py`
+
+The real app has no failing endpoints yet, so the test adds **test-only routes**
+that fail in different ways (a common trick for testing infrastructure code).
+
+```python
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from customer_support_ecommerce.core.errors import NotFoundError
+from customer_support_ecommerce.main import create_app
+
+
+def _app_with_test_routes() -> FastAPI:
+    """The real app plus three routes that fail in different ways."""
+    app = create_app()
+
+    @app.get("/test/orders/{order_id}")
+    async def get_order(order_id: str) -> dict[str, str]:
+        raise NotFoundError(f"Order {order_id} not found.")
+
+    @app.get("/test/items")
+    async def list_items(limit: int) -> dict[str, int]:
+        return {"limit": limit}
+
+    @app.get("/test/boom")
+    async def boom() -> dict[str, str]:
+        raise RuntimeError("database password is hunter2")
+
+    return app
+
+
+def test_app_error_uses_standard_format() -> None:
+    client = TestClient(_app_with_test_routes())
+
+    response = client.get("/test/orders/A123")
+
+    assert response.status_code == 404
+    error = response.json()["error"]
+    assert error["code"] == "not_found"
+    assert error["message"] == "Order A123 not found."
+    assert error["request_id"] == response.headers["X-Request-ID"]
+
+
+def test_invalid_input_returns_validation_error() -> None:
+    client = TestClient(_app_with_test_routes())
+
+    response = client.get("/test/items", params={"limit": "abc"})
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "validation_error"
+    assert error["message"].startswith("query.limit")
+
+
+def test_unknown_route_returns_not_found() -> None:
+    client = TestClient(_app_with_test_routes())
+
+    response = client.get("/does-not-exist")
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+
+
+def test_unexpected_error_returns_safe_500() -> None:
+    client = TestClient(_app_with_test_routes())
+
+    response = client.get("/test/boom")
+
+    assert response.status_code == 500
+    error = response.json()["error"]
+    assert error["code"] == "internal_error"
+    assert "hunter2" not in response.text
+    assert error["request_id"] == response.headers["X-Request-ID"]
+```
+
+| Test | Proves |
+| --- | --- |
+| `test_app_error_uses_standard_format` | Our errors use the standard shape; body `request_id` matches the header. |
+| `test_invalid_input_returns_validation_error` | Bad input becomes one readable 422 message. |
+| `test_unknown_route_returns_not_found` | FastAPI's built-in 404 also uses our format. |
+| `test_unexpected_error_returns_safe_500` | **Security test:** a secret in the exception message never reaches the client. |
+
+`params={"limit": "abc"}` builds the query string `?limit=abc`.
+
+Expected: `uv run pytest -v` → **13 passed**.
+
+### 5.5 See it live
+
+- http://127.0.0.1:8000/does-not-exist → `{"error":{"code":"not_found","message":"Not Found","request_id":"..."}}`
+- A temporary `/boom` route raising `RuntimeError("secret detail")`: the browser gets the
+  generic message; the terminal shows an `unhandled_error` JSON line whose `exc_info`
+  has the full stack trace. Same request id in both. (Remove the route afterwards.)
+
+### Interview questions: Step 5
+
+**Q1. Why return a generic message for 500 errors instead of the real exception message?**
+
+<details><summary>Model answer</summary>
+
+Security. Exception messages and stack traces can leak secrets, file paths, SQL
+and library versions, which give attackers a map of the system. The client gets
+a generic message plus the request id; the full details go to the logs, which
+only the team can read.
+</details>
+
+**Q2. Why log "order not found" as a warning but a bug with `logger.exception`?**
+
+<details><summary>Model answer</summary>
+
+Expected errors are normal events, so a warning without a stack trace is enough.
+Bugs are logged as errors with the full trace because they need fixing, and
+ERROR logs drive alerts. Logging normal events as errors would cause alert
+fatigue, and real bugs would get missed.
+</details>
+
+**Q3. Why catch unexpected errors in the middleware rather than in an exception handler?**
+
+<details><summary>Model answer</summary>
+
+The middleware wraps everything, so no bug can escape it, and it still knows the
+request id. A FastAPI handler for `Exception` runs in Starlette's outermost layer,
+after the request id has been cleared, so the 500 response would lose its id.
+</details>
+
+**Q4. Why have a stable `code` field as well as a `message`?**
+
+<details><summary>Model answer</summary>
+
+Clients branch on the code (`if code == "not_found"`), which never changes.
+The message is for humans and may be reworded or translated without breaking
+any client.
+</details>
+
+**How to answer any "why" question:** imagine the system *without* the feature
+and describe what goes wrong. That is the reason.
+
+---
+
 ## All mistakes and fixes
 
 | # | Problem | Cause | Fix | Lesson |
@@ -1072,6 +1458,8 @@ uploaded files, and later, text the LLM reads) is untrusted and must be validate
 | 12 | Explained *mechanism* instead of *purpose* | Answered "gitignore" for "why not commit .env" | Answer with the reason: secrets | In interviews, "why" means purpose. |
 | 13 | Thought request ids are validated to match UI/job ids | Concept confusion | See Step 4.3 | Headers are untrusted input: validate them. |
 | 14 | Copied explanations word for word in quiz answers | Memorising instead of understanding | Practise saying it in own words | Interviewers test understanding. |
+| 15 | Answered "why a generic 500 message" by describing what the middleware does | Answered *what* instead of *why* | Real reason: security (no leaking of secrets and internals) | For "why", imagine the system without it and say what goes wrong. |
+| 16 | Explained log levels only as "normal business" | Missed the operations angle | Log levels drive alerting; errors need stack traces | Logging normal events as errors causes alert fatigue. |
 
 ---
 
@@ -1106,5 +1494,9 @@ uploaded files, and later, text the LLM reads) is untrusted and must be validate
 - "Logs are **structured JSON** with a **request id** on every line, returned to the
   client in `X-Request-ID`, so any single request can be traced end to end.
   Incoming ids are validated because headers are untrusted input."
+- "Every error uses **one format** with a stable `code`, a message and the request id.
+  Expected errors are handled by exception handlers; bugs are caught in middleware,
+  logged with full stack traces and returned as a **generic 500**, so internals never
+  leak. A test proves a secret in an exception message never reaches the client."
 - "I hit **environment drift**: tests ran under a global Python. I fixed it by always
   running through `uv run` and pinning Python with `.python-version`."
