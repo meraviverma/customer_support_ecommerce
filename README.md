@@ -117,3 +117,29 @@ customer_support_ecommerce/
 | 12 | Multimodal: photos of damaged products, invoices |
 | 13 | Fine-tuned small intent classifier vs LLM routing |
 | 14 | Cloud deployment, gateway, monitoring, infrastructure as code |
+
+
+src/customer_support_ecommerce/
+├── main.py
+├── api/
+│   ├── __init__.py
+│   ├── deps.py                ← NEW: dependency injection
+│   ├── middleware.py
+│   └── routes/                ← NEW folder
+│       ├── __init__.py
+│       ├── chat.py
+│       └── health.py          ← /health and /ready move here
+├── core/
+│   ├── __init__.py, config.py, errors.py, logging.py
+├── schemas/                   ← NEW folder
+│   ├── __init__.py
+│   └── chat.py
+└── services/                  ← NEW folder
+    ├── __init__.py
+    ├── chat_service.py
+    ├── prompts.py
+    └── llm/                   ← NEW folder
+        ├── __init__.py
+        ├── base.py
+        ├── fake.py
+        └── factory.py
