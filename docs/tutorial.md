@@ -69,9 +69,10 @@ PART II Libraries        ▼
 PART III Engineering     ▼
   15 Tooling ─▶ 16 HTTP & APIs ─▶ 17 Architecture ─▶ 18 Testing
   ─▶ 19 Observability ─▶ 20 Security ─▶ 21 AI engineering
+  ─▶ 22 Docker ─▶ 23 Continuous integration
                          │
 PART IV Reference        ▼
-  22 Debugging playbook · 23 Glossary
+  24 Debugging playbook · 25 Glossary
 ```
 
 ---
@@ -107,11 +108,13 @@ PART IV Reference        ▼
 19. [Observability: logs, request ids and latency](#19-observability-logs-request-ids-and-latency)
 20. [Security fundamentals](#20-security-fundamentals)
 21. [AI engineering fundamentals](#21-ai-engineering-fundamentals)
+22. [Containers with Docker](#22-containers-with-docker)
+23. [Continuous integration with GitHub Actions](#23-continuous-integration-with-github-actions)
 
 **Part IV: Reference**
 
-22. [Debugging playbook](#22-debugging-playbook)
-23. [Glossary](#23-glossary)
+24. [Debugging playbook](#24-debugging-playbook)
+25. [Glossary](#25-glossary)
 
 [Changelog](#changelog)
 
@@ -190,13 +193,13 @@ PEP 8 is Python's official style guide. Imports go at the top in **three
 groups separated by a blank line**:
 
 ```python
-import json  # 1. standard library (comes with Python)
+import json                      # 1. standard library (comes with Python)
 import logging
 
-import pytest  # 2. third-party packages (installed with uv)
+import pytest                    # 2. third-party packages (installed with uv)
 from fastapi import FastAPI
 
-from customer_support_ecommerce.main import create_app  # 3. your own code
+from customer_support_ecommerce.main import create_app   # 3. your own code
 ```
 
 **Why:** a reader sees at a glance what a file depends on. `uv run ruff check --fix .`
@@ -281,14 +284,16 @@ directory, so packaging mistakes are caught early.
 Look at this function:
 
 ```python
-def build_reply(order, days): ...
+def build_reply(order, days):
+    ...
 ```
 
 Is `order` a string id or an object? Is `days` a number or text? You have to
 read the whole function (or guess). Now:
 
 ```python
-def build_reply(order_id: str, days: int) -> str: ...
+def build_reply(order_id: str, days: int) -> str:
+    ...
 ```
 
 The signature tells you everything. **Type hints are documentation that tools
@@ -427,8 +432,8 @@ handlers to accept a general `Exception`.
 ### 2.7 Keyword arguments
 
 ```python
-llm.generate(system=SYSTEM_PROMPT, user=request.message)  # clear
-llm.generate(SYSTEM_PROMPT, request.message)  # which is which?
+llm.generate(system=SYSTEM_PROMPT, user=request.message)   # clear
+llm.generate(SYSTEM_PROMPT, request.message)               # which is which?
 ```
 
 Both parameters are strings, so swapping them by accident would not raise any
@@ -625,7 +630,7 @@ child defines *what*.
 ```python
 class ChatService:
     def __init__(self, llm: LLMClient) -> None:
-        self._llm = llm  # ChatService HAS an LLM
+        self._llm = llm      # ChatService HAS an LLM
 ```
 
 `ChatService` doesn't inherit from an LLM; it **holds** one. This is
@@ -712,7 +717,6 @@ class LLMResult:
         self.model = model
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
-
     # ...plus __repr__ for printing, __eq__ for comparing...
 ```
 
@@ -857,7 +861,8 @@ Our project:
 class LLMClient(Protocol):
     """Anything with this async `generate` method can be used as an LLM."""
 
-    async def generate(self, system: str, user: str) -> LLMResult: ...
+    async def generate(self, system: str, user: str) -> LLMResult:
+        ...
 ```
 
 `FakeLLM`, `RecordingLLM` and `DownLLM` (in tests) all satisfy it without
@@ -874,7 +879,7 @@ class LLMClientBase(ABC):
     async def generate(self, system: str, user: str) -> LLMResult: ...
 
 
-class AnthropicLLM(LLMClientBase):  # must inherit explicitly
+class AnthropicLLM(LLMClientBase):   # must inherit explicitly
     async def generate(self, system: str, user: str) -> LLMResult: ...
 ```
 
@@ -1064,7 +1069,7 @@ Benefits:
 
 ```python
 if not isinstance(exc, AppError):
-    raise exc  # not ours: let it continue to the next handler
+    raise exc   # not ours: let it continue to the next handler
 ```
 
 ### 6.8 Common mistakes
@@ -1130,8 +1135,6 @@ is exactly the same as:
 
 ```python
 def slow_square(n): ...
-
-
 slow_square = timed(slow_square)
 ```
 
@@ -1436,11 +1439,11 @@ global".
 ### 9.4 In our project
 
 ```python
-token = request_id_ctx.set(request_id)  # at the start of a request
+token = request_id_ctx.set(request_id)   # at the start of a request
 try:
-    ...  # all logging inside sees this id
+    ...                                  # all logging inside sees this id
 finally:
-    request_id_ctx.reset(token)  # always clean up
+    request_id_ctx.reset(token)          # always clean up
 ```
 
 The `finally` guarantees the id never leaks into unrelated work.
@@ -1760,11 +1763,7 @@ class ChatRequest(BaseModel):
 print(ChatRequest(session_id="s1", message="  Where is my order?  "))
 print(ChatRequest.model_validate({"session_id": "s1", "message": "Hi"}).model_dump())
 
-for bad in [
-    {"session_id": "s1", "message": "   "},
-    {"session_id": "s1"},
-    {"session_id": 5, "message": "Hi"},
-]:
+for bad in [{"session_id": "s1", "message": "   "}, {"session_id": "s1"}, {"session_id": 5, "message": "Hi"}]:
     try:
         ChatRequest.model_validate(bad)
     except ValidationError as error:
@@ -1883,9 +1882,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Typed, validated configuration. Invalid values fail at startup."""
 
-    model_config = SettingsConfigDict(
-        env_file=".env", env_prefix="APP_", extra="ignore"
-    )
+    model_config = SettingsConfigDict(env_file=".env", env_prefix="APP_", extra="ignore")
 
     app_name: str = "customer-support-copilot"
     env: Literal["local", "dev", "staging", "prod"] = "local"
@@ -2085,11 +2082,9 @@ replaces the real dependency without touching the route.
 
 ```python
 class RequestContextMiddleware(BaseHTTPMiddleware):
-    async def dispatch(
-        self, request: Request, call_next: RequestResponseEndpoint
-    ) -> Response:
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         # BEFORE the route runs: assign request id, start timer
-        response = await call_next(request)  # run the route (and inner layers)
+        response = await call_next(request)   # run the route (and inner layers)
         # AFTER: add header, write access log
         return response
 ```
@@ -2408,7 +2403,7 @@ instead of creating them itself.
 
 ```python
 class ChatService:
-    def __init__(self, llm: LLMClient) -> None:  # injected
+    def __init__(self, llm: LLMClient) -> None:   # injected
         self._llm = llm
 ```
 
@@ -2514,11 +2509,11 @@ every machine and in CI. They let you change code **confidently**.
 
 ```python
 def test_health_returns_ok() -> None:
-    client = TestClient(create_app())  # Arrange: set up
+    client = TestClient(create_app())          # Arrange: set up
 
-    response = client.get("/health")  # Act: do one thing
+    response = client.get("/health")           # Act: do one thing
 
-    assert response.status_code == 200  # Assert: check the result
+    assert response.status_code == 200         # Assert: check the result
     assert response.json() == {"status": "ok"}
 ```
 
@@ -2605,7 +2600,7 @@ Bugs hide at the edges of limits. For `min_length=1, max_length=4000` test:
 ### 18.11 Security tests
 
 ```python
-assert "hunter2" not in response.text  # internals never leak
+assert "hunter2" not in response.text   # internals never leak
 ```
 
 A test can prove a security property, and keep proving it after every change.
@@ -2614,6 +2609,81 @@ A test can prove a security property, and keep proving it after every change.
 
 `uv run pytest -v` lists every test. "4 passed" when 5 were expected means a
 test was never written: it passes silently. Always check the number.
+
+### 18.13 Fixtures and `conftest.py`
+
+**Why?** Many tests need the same setup (settings, a client, test data) and the
+same cleanup. Copying it into every test is repetitive, and forgetting it in one
+test causes subtle bugs.
+
+**The bug that taught us this.** Four chat tests failed with 503 on the
+developer's laptop. The captured log said:
+
+```
+"code": "llm_unavailable", "detail": "LLM provider 'anthropic' is not available yet."
+```
+
+The developer's `.env` still had `APP_LLM_PROVIDER=anthropic` from an
+experiment, and app-level tests read `.env`. The tests would pass in CI (no
+`.env` there) but fail locally: **non-deterministic**.
+
+**What is a fixture?** A function marked `@pytest.fixture` that prepares
+something for tests and (optionally) cleans up afterwards. Tests receive
+fixtures by naming them as parameters, or automatically with `autouse=True`.
+
+**The fix**, in `tests/conftest.py`:
+
+```python
+"""Shared test setup, applied to every test automatically."""
+
+from collections.abc import Iterator
+
+import pytest
+
+from customer_support_ecommerce.core.config import get_settings
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Give every test the same safe settings, whatever is in the developer's .env."""
+    monkeypatch.setenv("APP_ENV", "local")
+    monkeypatch.setenv("APP_LLM_PROVIDER", "fake")
+    monkeypatch.setenv("APP_LOG_LEVEL", "INFO")
+    monkeypatch.setenv("APP_LOG_JSON", "false")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+```
+
+How it works, step by step:
+
+1. pytest loads `conftest.py` automatically; fixtures defined there are
+   available to every test in the folder.
+2. `autouse=True` runs the fixture for **every** test without being requested.
+3. Before the test (code before `yield`): set every `APP_*` variable. In
+   pydantic-settings, **environment variables take priority over `.env`**, so
+   the developer's file is overridden.
+4. `get_settings.cache_clear()`: `get_settings` is cached with `@lru_cache`;
+   without clearing, the first test's settings would leak into all others.
+5. `yield` hands control to the test.
+6. After the test (code after `yield`): clear the cache again. This
+   **teardown** runs even if the test fails. `monkeypatch` restores the
+   variables automatically.
+
+**Proof it works:** leave `APP_LLM_PROVIDER=anthropic` in `.env` and run
+`uv run pytest -q` → all tests pass.
+
+| Fixture feature | Meaning |
+| --- | --- |
+| `@pytest.fixture` | Declares a fixture |
+| Parameter name | A test asks for a fixture by naming it (`def test_x(client): ...`) |
+| `autouse=True` | Applied to every test automatically |
+| `yield` | Splits setup (before) and teardown (after) |
+| `conftest.py` | Shared fixtures for a folder and its sub-folders |
+| Built-in fixtures | pytest provides some, like `monkeypatch`, `tmp_path`, `capsys` |
+
+**Lesson:** a test must control **all** its inputs. A good check is to run the
+suite with a deliberately "bad" local configuration.
 
 ### Interview questions
 
@@ -2634,6 +2704,16 @@ and a failing fake that simulates a provider outage.
 Non-deterministic tests fail randomly and lose the team's trust. LLM output
 varies, so unit and API tests inject a deterministic fake through the
 interface; real-model quality is measured separately with evaluation sets.
+</details>
+
+**Q. What is a pytest fixture, and what does `yield` do in one?**
+
+<details><summary>Model answer</summary>
+
+A reusable piece of test setup that pytest injects into tests by name (or into
+every test with `autouse=True`). Code before `yield` runs before the test
+(setup) and code after it runs afterwards (teardown), even if the test fails.
+Shared fixtures live in `conftest.py`.
 </details>
 
 **Q. Unit test vs integration test?**
@@ -2794,11 +2874,7 @@ Our defence:
 
 ```python
 def _clean_request_id(value: str | None) -> str:
-    if (
-        value
-        and len(value) <= MAX_REQUEST_ID_LENGTH
-        and value.replace("-", "").isalnum()
-    ):
+    if value and len(value) <= MAX_REQUEST_ID_LENGTH and value.replace("-", "").isalnum():
         return value
     return uuid.uuid4().hex
 ```
@@ -2987,9 +3063,494 @@ monitor actual spend.
 
 ---
 
+## 22. Containers with Docker
+
+### 22.1 Why?
+
+The app runs on your laptop because it has Python 3.12, uv, the right packages
+and your settings. A server or a colleague's laptop has none of that, and even
+small differences (Python version, OS libraries, package versions) change
+behaviour: the classic **"it works on my machine"**.
+
+Docker packages the application **together with** its Python, dependencies and
+operating-system files into one unit that runs the same everywhere: your
+laptop, CI, any cloud.
+
+### 22.2 The core concepts
+
+```
+Dockerfile ──docker build──▶ IMAGE ──docker run──▶ CONTAINER (running app)
+(recipe)                     (packaged app,          (a running instance;
+                              read-only template)     you can run many)
+                                  │
+                                  └──docker push──▶ REGISTRY (Docker Hub, Azure ACR)
+                                                    servers pull images from here
+```
+
+| Term | Meaning | Analogy |
+| --- | --- | --- |
+| **Dockerfile** | Instructions to build an image | A recipe |
+| **Image** | Read-only package: OS files + Python + app + dependencies | A class, or a cake mould |
+| **Container** | A running, isolated instance of an image | An object, or a cake |
+| **Layer** | The cached result of one Dockerfile instruction | Saved progress |
+| **Registry** | Storage for images that servers pull from | GitHub, for images |
+| **Build context** | The folder sent to Docker when building | The ingredients on the table |
+
+### 22.3 Containers vs virtual machines
+
+| | Virtual machine | Container |
+| --- | --- | --- |
+| What's virtualised | Hardware; runs a full guest OS | Processes and filesystem; shares the host kernel |
+| Size | Gigabytes | Tens to hundreds of megabytes |
+| Start time | Minutes | Seconds |
+| Isolation | Stronger | Good, but weaker than a VM |
+| Typical use | Whole servers, different OSes | Packaging and running applications |
+
+### 22.4 `.dockerignore`
+
+Lists files that must never be sent to the build (like `.gitignore` for Docker):
+
+```
+.venv
+.env
+.git
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.mypy_cache
+tests
+docs
+.vscode
+```
+
+**Why `.env` above all:** images are pushed to registries and shared. A secret
+inside an image is readable by anyone who can pull it. Settings are injected at
+**run time** instead (22.8).
+
+### 22.5 Our Dockerfile, instruction by instruction
+
+```dockerfile
+# ---------- Stage 1: builder (has uv, builds the virtual environment) ----------
+FROM python:3.12-slim AS builder
+
+# Copy the uv binary from its official image
+COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /bin/uv
+
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=0
+
+# 1) Dependencies only: this layer is cached until pyproject.toml or uv.lock change
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+# 2) Then our code: changes often, so it comes last
+COPY src ./src
+RUN uv sync --frozen --no-dev --no-editable
+
+
+# ---------- Stage 2: runtime (small, no build tools, non-root) ----------
+FROM python:3.12-slim AS runtime
+
+RUN groupadd --system app && useradd --system --gid app --create-home app
+
+WORKDIR /app
+COPY --from=builder --chown=app:app /app/.venv /app/.venv
+
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    APP_ENV=prod \
+    APP_LOG_JSON=true
+
+USER app
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+
+CMD ["uvicorn", "customer_support_ecommerce.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+```
+
+| Instruction | Meaning | Why |
+| --- | --- | --- |
+| `FROM image AS name` | Start a stage from a base image | `python:3.12-slim`: official, minimal, matches our Python |
+| `COPY --from=<image> /uv /bin/uv` | Copy a file out of another image | Get uv without installing it |
+| `WORKDIR /app` | Set the working directory | Predictable paths |
+| `ENV KEY=value` | Set environment variables | Configure uv, Python and app defaults |
+| `COPY src dest` | Copy files from the build context | Bring in lock files, then code |
+| `RUN command` | Run a command during the build | Install dependencies |
+| `uv sync --frozen` | Install exactly what `uv.lock` says | Reproducible builds |
+| `--no-dev` | Skip test/lint tools | Smaller, safer image |
+| `--no-install-project` | Dependencies only, not our package yet | Enables layer caching (22.6) |
+| `--no-editable` | Install our package as a normal copy | Runtime needs only `.venv`, not `src/` |
+| `USER app` | Run as an unprivileged user | Least privilege (22.7) |
+| `PYTHONUNBUFFERED=1` | Don't buffer output | Logs appear immediately and aren't lost on a crash |
+| `EXPOSE 8000` | Document the listening port | Informational; `-p` publishes it |
+| `HEALTHCHECK` | Command Docker runs periodically | Liveness: mark the container healthy/unhealthy |
+| `CMD [...]` | The process the container runs | Start Uvicorn |
+
+### 22.6 Layer caching: the order of instructions matters
+
+Docker caches each instruction's result. It reuses a cached layer only if that
+instruction **and every instruction before it** are unchanged.
+
+Change one line in `chat.py` and rebuild:
+
+```
+COPY pyproject.toml uv.lock README.md   ✓ unchanged → CACHED
+RUN uv sync ... --no-install-project     ✓ CACHED  (the slow step: downloading packages)
+COPY src ./src                           ✗ changed → rebuild from here on
+RUN uv sync ... --no-editable            rebuilds  (fast: only our package)
+```
+
+If `src/` were copied first, every code change would invalidate the cache and
+re-download every dependency: minutes instead of seconds, on every build.
+**Rule: order instructions from least to most frequently changed.**
+
+### 22.7 Multi-stage builds and least privilege
+
+**Multi-stage:** stage 1 (`builder`) has uv and build caches; stage 2
+(`runtime`) starts fresh and copies only the finished `.venv`. The final image
+has no build tools, no caches and no source files: smaller, faster to pull, and
+fewer tools for an attacker.
+
+**Non-root user:** by default, containers run as root. If an attacker exploits
+a bug in the app, root lets them change any file, install tools and more easily
+attempt to escape to the host. Running as `app` follows the **principle of
+least privilege**: every component gets only the permissions it needs.
+
+Verify:
+
+```powershell
+docker exec copilot whoami
+```
+
+Output: `app`.
+
+### 22.8 Building, running and configuring
+
+```powershell
+docker build -t customer-support-copilot:0.1.0 .
+docker run --rm -p 8000:8000 --name copilot customer-support-copilot:0.1.0
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `-t name:tag` | Name and version the image |
+| `.` | The build context (current folder) |
+| `--rm` | Remove the container when it stops |
+| `-p HOST:CONTAINER` | **Port mapping**: forward a host port to the container |
+| `--name` | Name the container |
+| `-d` | Detached: run in the background |
+| `-e KEY=value` | Set an environment variable at run time |
+| `--env-file .env` | Load variables from a file at run time |
+
+**Why `--host 0.0.0.0`?** Inside a container, `127.0.0.1` means "this container
+only", so the port mapping couldn't reach the app. `0.0.0.0` means "listen on
+all interfaces".
+
+**One image, many environments (12-factor):**
+
+```powershell
+docker run --rm -p 8000:8000 -e APP_ENV=staging customer-support-copilot:0.1.0
+```
+
+`/ready` now reports `staging`. The same image moves from staging to production;
+only its configuration changes. An invalid value (`-e APP_ENV=production`) makes
+the container exit immediately with the validation error: fail fast.
+
+### 22.9 Health status
+
+```
+NAMES     STATUS                                     PORTS
+copilot   Up Less than a second (health: starting)   0.0.0.0:8000->8000/tcp, [::]:8000->8000/tcp
+```
+
+| Status | Meaning |
+| --- | --- |
+| `health: starting` | Within the start period, or no check completed yet |
+| `healthy` | The last check passed |
+| `unhealthy` | `--retries` checks in a row failed; orchestrators restart it |
+
+`[::]` is the IPv6 "all interfaces" address, so the port is mapped for IPv4 and IPv6.
+
+### 22.10 Docker Compose
+
+Compose describes one or more services in a YAML file, so you don't retype long
+commands, and later can start the app with its database and other services
+together.
+
+```yaml
+services:
+  api:
+    build: .
+    image: customer-support-copilot:local
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+```
+
+`docker compose up --build` starts it; `docker compose down` stops and removes
+it. `env_file` passes `.env` at **run time**; it is never copied into the image.
+
+### 22.11 Common mistakes
+
+| Mistake | Consequence |
+| --- | --- |
+| Copying code before dependencies | Slow rebuilds: cache invalidated on every change |
+| `.env` or secrets in the image | Anyone who can pull the image gets the secrets |
+| Running as root | Bigger blast radius if compromised |
+| `--host 127.0.0.1` in the container | App unreachable from outside |
+| Forgetting `-p` | Container runs, but the browser can't connect |
+| Using `latest` tags everywhere | Builds change silently when the base image changes; pin versions |
+| Single huge stage | Build tools and caches shipped to production |
+
+### 22.12 In real projects
+
+Images are built in CI, tagged with a version or commit id, pushed to a registry
+(Docker Hub, Azure Container Registry, Amazon ECR), and run by an orchestrator
+(Kubernetes, Azure Container Apps, AWS ECS), which uses the health check to
+restart failed containers and the readiness endpoint to route traffic.
+
+### Interview questions
+
+**Q. Why install dependencies before copying the source code in a Dockerfile?**
+
+<details><summary>Model answer</summary>
+
+Layer caching. A layer is reused only if it and all previous instructions are
+unchanged. Dependencies change rarely and code often, so installing dependencies
+first means code changes reuse the cached dependency layer and rebuilds take
+seconds.
+</details>
+
+**Q. What is a multi-stage build and why use it?**
+
+<details><summary>Model answer</summary>
+
+A Dockerfile with several stages: tools are used to build in early stages and
+only the result is copied into a clean final stage. The final image is smaller
+and contains fewer tools an attacker could use.
+</details>
+
+**Q. Why run containers as a non-root user?**
+
+<details><summary>Model answer</summary>
+
+Least privilege: if the application is compromised, an unprivileged user limits
+what the attacker can change and makes escaping to the host harder.
+</details>
+
+**Q. How should a container get its configuration and secrets?**
+
+<details><summary>Model answer</summary>
+
+At run time, as environment variables (`-e`, env files, orchestrator config) and
+from a secret manager, never baked into the image, because images are shared
+through registries. This also lets one image run in every environment.
+</details>
+
+**Q. Container vs virtual machine?**
+
+<details><summary>Model answer</summary>
+
+A VM virtualises hardware and runs a full guest OS; a container shares the
+host's kernel and isolates processes and filesystems. Containers are much
+lighter and start in seconds; VMs give stronger isolation.
+</details>
+
+### Remember
+
+- Image = package; container = running instance.
+- Order Dockerfile instructions from least to most frequently changed.
+- Multi-stage, non-root, health check, no secrets in images.
+
+---
+
+## 23. Continuous integration with GitHub Actions
+
+### 23.1 Why?
+
+Without automation, quality depends on memory: did you run the tests, the
+linter, the formatter, and build the image before pushing? Eventually someone
+forgets, and broken code reaches the main branch. **Continuous Integration
+(CI)** runs all checks automatically, on a clean machine, for every push and
+pull request.
+
+### 23.2 How GitHub Actions is organised
+
+```
+Workflow (.github/workflows/ci.yml)   ← triggered by events (push, pull request)
+ └── Job: lint-and-test               ← runs on a fresh VM (runs-on)
+ │    └── Steps: checkout → install uv → sync → lint → format check → tests
+ └── Job: docker (needs: lint-and-test)
+      └── Steps: checkout → build image → run container → poll /health
+```
+
+| Term | Meaning |
+| --- | --- |
+| **Workflow** | A YAML file describing automation |
+| **Event / trigger** | What starts it (`on: push`, `pull_request`) |
+| **Job** | A group of steps on one fresh virtual machine |
+| **Step** | One command (`run:`) or one reusable action (`uses:`) |
+| **Action** | A published, reusable step (`actions/checkout`, `astral-sh/setup-uv`) |
+| **Runner** | The machine that executes a job (`ubuntu-latest`) |
+| `needs:` | Makes one job wait for another (and skip if it fails) |
+
+### 23.3 Our workflow
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-test:
+    name: Lint and test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Check formatting
+        run: uv run ruff format --check .
+
+      - name: Run tests
+        run: uv run pytest -v
+
+  docker:
+    name: Build and smoke-test the image
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+
+      - name: Build the image
+        run: docker build -t customer-support-copilot:ci .
+
+      - name: Start the container and wait for /health
+        run: |
+          docker run -d --name copilot -p 8000:8000 customer-support-copilot:ci
+          for attempt in $(seq 1 20); do
+            if curl -fsS http://localhost:8000/health; then
+              echo " -> healthy"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Container never became healthy. Logs:"
+          docker logs copilot
+          exit 1
+```
+
+### 23.4 The important choices
+
+| Choice | Why |
+| --- | --- |
+| `uv sync --locked` | **Fails** if `uv.lock` doesn't match `pyproject.toml` (someone changed dependencies without locking). Guarantees CI uses the same versions as Docker and developers. |
+| `ruff format --check` | Reports unformatted files without changing them; CI must never modify code |
+| `enable-cache: true` | Reuses downloaded packages between runs: faster CI |
+| `needs: lint-and-test` | No point building an image from code that fails tests |
+| **Smoke test** | Tests check the *code*; the smoke test checks the *package*. It catches a wrong `CMD`, a missing file or dependency, or a module-path error, which unit tests can't see. |
+| `curl -fsS` | `-f` fail on HTTP errors, `-s` silent, `-S` still show errors |
+| `docker logs` on failure | Makes failures debuggable from the CI page |
+| No `.env` in CI | Tests must pass with defaults; our conftest fixture guarantees it |
+
+`exit 0` / `exit 1`: a step **succeeds if its command exits with 0**, and fails
+on any other code. That is how shell scripts tell CI the result.
+
+### 23.5 `--frozen` vs `--locked`
+
+| Flag | Behaviour | Where we use it |
+| --- | --- | --- |
+| `--frozen` | Install from `uv.lock` without checking it against `pyproject.toml` | Dockerfile (fast, trusts the lock) |
+| `--locked` | Check that `uv.lock` is up to date; **fail** if not, then install | CI (catches a forgotten `uv lock`) |
+
+### 23.6 Reading results
+
+- GitHub → repository → **Actions** tab: every run, with each step's log.
+- A red ✗ on a commit or pull request: open it, find the first failed step, and
+  read the last lines of its log.
+- A **status badge** in the README shows the current state:
+
+```markdown
+![CI](https://github.com/<your-username>/customer_support_ecommerce/actions/workflows/ci.yml/badge.svg)
+```
+
+### 23.7 In real projects
+
+Teams add **branch protection**: pull requests can't be merged unless CI is
+green. Later stages of the pipeline (**CD, continuous delivery/deployment**) push
+the image to a registry and deploy it automatically to staging, then production.
+
+### Interview questions
+
+**Q. What is CI and why use it?**
+
+<details><summary>Model answer</summary>
+
+Continuous integration automatically builds and tests every change on a clean
+machine. It catches broken code, style issues and packaging errors before they
+reach the main branch, and makes quality independent of anyone's memory.
+</details>
+
+**Q. Tests already pass in CI. Why smoke-test the Docker image?**
+
+<details><summary>Model answer</summary>
+
+Tests check the code in CI's Python environment, not the packaged image. The
+image can still fail to start (wrong command, missing file or dependency). The
+smoke test runs the real container and checks its health endpoint.
+</details>
+
+**Q. Why `uv sync --locked` in CI?**
+
+<details><summary>Model answer</summary>
+
+It fails if the lock file is out of date with `pyproject.toml`, so CI never
+silently resolves different versions from the ones Docker and developers use.
+</details>
+
+**Q. What's the difference between CI and CD?**
+
+<details><summary>Model answer</summary>
+
+CI integrates and verifies every change automatically (build, lint, test). CD
+(continuous delivery/deployment) takes verified builds and releases them
+automatically: delivery makes them ready to deploy, deployment actually deploys
+them to environments.
+</details>
+
+### Remember
+
+- Workflow → jobs (fresh VMs) → steps (`run` or `uses`).
+- CI must pass with defaults only: no `.env`, no secrets needed for tests.
+- Tests check code; the smoke test checks the image.
+
+---
+
 # Part IV: Reference
 
-## 22. Debugging playbook
+## 24. Debugging playbook
 
 **Method:** read the **last** lines of the traceback first (the actual error),
 then walk **up** to the first line that's in *your* code.
@@ -3004,6 +3565,12 @@ then walk **up** to the first line that's in *your* code.
 | `DeprecationWarning` in test output | A library API is changing | Follow the message (e.g. install `httpx2`); keep output clean |
 | "Failed to hardlink files" from uv | Cache and project on different drives | Harmless; set `UV_LINK_MODE=copy` |
 | Server refuses to start with a validation error | Invalid value in `.env` | Read the allowed values in the message; fix `.env` |
+| Tests pass in CI but fail locally (or the reverse) | Tests read the developer's `.env` | Autouse fixture in `conftest.py` sets all settings (Chapter 18.13) |
+| Invalid request returns 503 instead of 422 | A dependency failed before body validation | Fix the dependency; create clients at startup |
+| Container status `health: starting` | Checked before the first health check ran | Wait for the interval (30 s), check again |
+| Container runs but the browser can't connect | No `-p` mapping, or app listens on `127.0.0.1` | `docker run -p 8000:8000`; `--host 0.0.0.0` |
+| CI fails at `uv sync --locked` | `uv.lock` out of date with `pyproject.toml` | Run `uv lock` (or `uv add`) locally and commit `uv.lock` |
+| CI fails at `ruff format --check` | Files not formatted | Run `uv run ruff format .` before pushing |
 | Yellow squiggles under imports in VS Code | Editor using the wrong interpreter | Select `.venv` as the interpreter |
 | Response is 503 `llm_unavailable` | Provider not configured or down | Check `APP_LLM_PROVIDER` and provider status |
 
@@ -3019,7 +3586,7 @@ then walk **up** to the first line that's in *your* code.
 
 ---
 
-## 23. Glossary
+## 25. Glossary
 
 | Term | Meaning |
 | --- | --- |
@@ -3029,6 +3596,20 @@ then walk **up** to the first line that's in *your* code.
 | **ASGI** | Standard interface between async Python web apps and servers |
 | **async / await** | Syntax for code that can pause while waiting, letting other tasks run |
 | **Boundary-value testing** | Testing at the edges of limits |
+| **Build context** | The folder sent to Docker when building an image |
+| **CI / CD** | Continuous integration (verify every change) / continuous delivery or deployment (release verified builds) |
+| **Container** | A running, isolated instance of an image |
+| **Dockerfile** | Instructions for building an image |
+| **Fixture** | Reusable test setup and teardown provided by pytest |
+| **Health check** | A periodic command that reports whether a container is healthy |
+| **Image** | A read-only package of an app with its runtime and dependencies |
+| **Layer** | The cached result of one Dockerfile instruction |
+| **Least privilege** | Give each component only the permissions it needs |
+| **Multi-stage build** | A Dockerfile that builds in one stage and ships only the result |
+| **Port mapping** | Forwarding a host port to a container port (`-p 8000:8000`) |
+| **Registry** | Storage that images are pushed to and pulled from |
+| **Smoke test** | A quick check that the deployed or packaged system starts and responds |
+| **Workflow** | A GitHub Actions automation file made of jobs and steps |
 | **Class attribute** | Data stored once on the class, shared by all instances |
 | **Composition** | An object holding other objects ("has-a") |
 | **ContextVar** | A per-task variable; a "per-request global" |
@@ -3075,8 +3656,9 @@ then walk **up** to the first line that's in *your* code.
 | Version | Date | Added |
 | --- | --- | --- |
 | 1.0 | 2027-01-02 | Chapters 1–23, covering project Steps 1–6: project setup, first endpoint, configuration, structured logging, error handling, chat endpoint with an LLM interface |
+| 1.1 | 2027-01-02 | Step 7: new chapters 22 (Docker) and 23 (CI with GitHub Actions); section 18.13 (fixtures and `conftest.py`); reference chapters renumbered to 24–25; new debugging rows and glossary terms |
 
-**Coming next:** Docker and CI (Step 7); then context managers, comprehensions,
-generators and streaming, `asyncio.gather` in practice, pytest fixtures and
-parametrize, HTTP clients, retries and timeouts, real LLM providers, RAG,
-evaluation and guardrails.
+**Coming next (Phase 1):** real LLM providers (Hugging Face, Claude) behind the
+interface, creating clients at startup with FastAPI lifespan, HTTP clients,
+timeouts and retries, then context managers, comprehensions, generators and
+streaming, `asyncio.gather`, pytest parametrize, RAG, evaluation and guardrails.

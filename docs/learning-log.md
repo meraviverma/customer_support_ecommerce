@@ -22,6 +22,7 @@ interview questions with model answers.
 - [Step 4: Structured logging with request ids](#step-4-structured-logging-with-request-ids)
 - [Step 5: Error handling](#step-5-error-handling)
 - [Step 6: Chat endpoint with an LLM interface](#step-6-chat-endpoint-with-an-llm-interface)
+- [Step 7: Docker and GitHub Actions CI](#step-7-docker-and-github-actions-ci)
 - [All mistakes and fixes](#all-mistakes-and-fixes)
 - [Command cheat sheet](#command-cheat-sheet)
 - [Interview talking points](#interview-talking-points)
@@ -345,13 +346,13 @@ Expected:
 Group imports in three blocks separated by a blank line:
 
 ```python
-import json  # 1. standard library
+import json                      # 1. standard library
 import logging
 
-import pytest  # 2. third-party packages
+import pytest                    # 2. third-party packages
 from fastapi import FastAPI
 
-from customer_support_ecommerce.main import create_app  # 3. your own package
+from customer_support_ecommerce.main import create_app   # 3. your own package
 ```
 
 `uv run ruff check --fix .` sorts and groups imports automatically.
@@ -439,9 +440,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Typed, validated configuration. Invalid values fail at startup."""
 
-    model_config = SettingsConfigDict(
-        env_file=".env", env_prefix="APP_", extra="ignore"
-    )
+    model_config = SettingsConfigDict(env_file=".env", env_prefix="APP_", extra="ignore")
 
     app_name: str = "customer-support-copilot"
     env: Literal["local", "dev", "staging", "prod"] = "local"
@@ -554,11 +553,7 @@ def create_app() -> FastAPI:
 
     @app.get("/ready")
     async def ready() -> dict[str, str]:
-        return {
-            "status": "ready",
-            "env": settings.env,
-            "llm_provider": settings.llm_provider,
-        }
+        return {"status": "ready", "env": settings.env, "llm_provider": settings.llm_provider}
 
     return app
 
@@ -614,9 +609,7 @@ def test_defaults_are_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.llm_provider == "fake"
 
 
-def test_environment_variable_overrides_default(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_environment_variable_overrides_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_ENV", "prod")
 
     settings = Settings(_env_file=None)
@@ -852,11 +845,7 @@ MAX_REQUEST_ID_LENGTH = 64
 
 def _clean_request_id(value: str | None) -> str:
     """Reuse a caller's id if it is safe; otherwise create a new one."""
-    if (
-        value
-        and len(value) <= MAX_REQUEST_ID_LENGTH
-        and value.replace("-", "").isalnum()
-    ):
+    if value and len(value) <= MAX_REQUEST_ID_LENGTH and value.replace("-", "").isalnum():
         return value
     return uuid.uuid4().hex
 
@@ -1252,11 +1241,7 @@ MAX_REQUEST_ID_LENGTH = 64
 
 def _clean_request_id(value: str | None) -> str:
     """Reuse a caller's id if it is safe; otherwise create a new one."""
-    if (
-        value
-        and len(value) <= MAX_REQUEST_ID_LENGTH
-        and value.replace("-", "").isalnum()
-    ):
+    if value and len(value) <= MAX_REQUEST_ID_LENGTH and value.replace("-", "").isalnum():
         return value
     return uuid.uuid4().hex
 
@@ -1544,9 +1529,7 @@ class ChatRequest(BaseModel):
         min_length=1, max_length=64, description="Conversation id chosen by the client."
     )
     message: str = Field(
-        min_length=1,
-        max_length=MAX_MESSAGE_CHARS,
-        description="The customer's message.",
+        min_length=1, max_length=MAX_MESSAGE_CHARS, description="The customer's message."
     )
 
 
@@ -2075,6 +2058,376 @@ class can satisfy the interface without knowing it exists.
 
 ---
 
+## Step 7: Docker and GitHub Actions CI
+
+### Goal
+
+Package the app so it runs **identically everywhere** (Docker), and have every
+push **checked automatically** (CI). This completes Phase 0.
+
+### 7.0 First: isolate tests from the local `.env`
+
+**Problem found:** 4 chat tests failed with 503 because `.env` still had
+`APP_LLM_PROVIDER=anthropic`. App-level tests were reading the developer's
+`.env`, so they would pass in CI but fail locally: not deterministic.
+
+`tests/conftest.py`:
+
+```python
+"""Shared test setup, applied to every test automatically."""
+
+from collections.abc import Iterator
+
+import pytest
+
+from customer_support_ecommerce.core.config import get_settings
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Give every test the same safe settings, whatever is in the developer's .env."""
+    monkeypatch.setenv("APP_ENV", "local")
+    monkeypatch.setenv("APP_LLM_PROVIDER", "fake")
+    monkeypatch.setenv("APP_LOG_LEVEL", "INFO")
+    monkeypatch.setenv("APP_LOG_JSON", "false")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+```
+
+| Concept | Meaning |
+| --- | --- |
+| Environment variables beat `.env` | pydantic-settings priority: init args > env vars > `.env` > defaults. Setting env vars overrides any `.env`. |
+| **Fixture** | Reusable setup/cleanup code for tests. |
+| `autouse=True` | Runs for every test automatically. |
+| `conftest.py` | Loaded automatically by pytest; its fixtures are shared by all tests in the folder. |
+| `yield` in a fixture | Code before = setup; code after = teardown (runs even if the test fails). |
+| `get_settings.cache_clear()` | `@lru_cache` would otherwise reuse the first test's settings in all tests. |
+
+**Proof:** with `anthropic` still in `.env`, `uv run pytest -q` → **21 passed**.
+
+**Bonus lesson:** an empty message got **503, not 422**. FastAPI resolves a
+route's dependencies before reporting body validation errors, so the broken
+LLM factory masked the 422. Better design (Phase 1): create the LLM client
+**once at startup** (lifespan), so a bad provider fails fast.
+
+### Docker concepts
+
+```
+Dockerfile ──docker build──▶ IMAGE ──docker run──▶ CONTAINER (running app)
+(recipe)                     (packaged app,          (a running instance;
+                              read-only template)     you can run many)
+                                  │
+                                  └──docker push──▶ REGISTRY (Docker Hub, Azure ACR)
+```
+
+| Term | Meaning |
+| --- | --- |
+| Dockerfile | Instructions to build an image |
+| Image | Read-only package: OS files + Python + app + dependencies |
+| Container | A running, isolated instance of an image |
+| Layer | Each instruction's cached result |
+| Registry | Storage that servers pull images from |
+
+Container vs VM: a VM runs a whole OS (GBs, minutes); a container shares the
+host kernel and packages only the app (MBs, seconds).
+
+### 7.1 `.dockerignore`
+
+```
+# Local environment and secrets: never inside an image
+.venv
+.env
+
+# Git and caches
+.git
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.mypy_cache
+
+# Not needed to run the app
+tests
+docs
+.vscode
+```
+
+### 7.2 `Dockerfile`
+
+```dockerfile
+# ---------- Stage 1: builder (has uv, builds the virtual environment) ----------
+FROM python:3.12-slim AS builder
+
+# Copy the uv binary from its official image
+COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /bin/uv
+
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=0
+
+# 1) Dependencies only: this layer is cached until pyproject.toml or uv.lock change
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+# 2) Then our code: changes often, so it comes last
+COPY src ./src
+RUN uv sync --frozen --no-dev --no-editable
+
+
+# ---------- Stage 2: runtime (small, no build tools, non-root) ----------
+FROM python:3.12-slim AS runtime
+
+RUN groupadd --system app && useradd --system --gid app --create-home app
+
+WORKDIR /app
+COPY --from=builder --chown=app:app /app/.venv /app/.venv
+
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    APP_ENV=prod \
+    APP_LOG_JSON=true
+
+USER app
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+
+CMD ["uvicorn", "customer_support_ecommerce.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+```
+
+| Instruction | Why |
+| --- | --- |
+| `python:3.12-slim` | Same Python as `.python-version`; minimal base image |
+| `COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /bin/uv` | Get just the uv binary, version pinned |
+| `UV_COMPILE_BYTECODE=1` | Pre-compile `.pyc` for faster startup |
+| `UV_LINK_MODE=copy` | Avoid link warnings |
+| `UV_PYTHON_DOWNLOADS=0` | Use the image's Python, never download another |
+| Copy lock files, then `uv sync --no-install-project` | **Layer caching:** dependencies rebuild only when the lock changes |
+| `--frozen` | Install exactly what `uv.lock` says; never update it |
+| `--no-dev` | No pytest/ruff in production |
+| `COPY src`, then `uv sync --no-editable` | Install our code as a normal package into `.venv` |
+| Second `FROM` (**multi-stage**) | Runtime image gets only `.venv`: no uv, no caches, no source |
+| `useradd` + `USER app` | **Least privilege:** not root |
+| `PATH=/app/.venv/bin:...` | `python`/`uvicorn` = the venv's versions |
+| `PYTHONUNBUFFERED=1` | Logs appear immediately (not lost on crash) |
+| `APP_ENV=prod`, `APP_LOG_JSON=true` | Image defaults, overridable at run time |
+| `EXPOSE 8000` | Documents the port (`-p` publishes it) |
+| `HEALTHCHECK` | Docker calls `/health`; 3 failures = unhealthy |
+| `--host 0.0.0.0` | Listen on all interfaces; `127.0.0.1` would be unreachable from outside the container |
+
+**Layer caching when you change one line in `chat.py`:**
+
+```
+COPY pyproject.toml uv.lock README.md   ✓ unchanged → CACHED
+RUN uv sync ... --no-install-project     ✓ CACHED (the slow step)
+COPY src ./src                           ✗ changed → rebuild from here
+RUN uv sync ... --no-editable            rebuilds (fast)
+```
+
+### 7.3 Build and run
+
+```powershell
+docker build -t customer-support-copilot:0.1.0 .
+docker run --rm -p 8000:8000 --name copilot customer-support-copilot:0.1.0
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `-t name:tag` | Name and version the image |
+| `--rm` | Delete the container when it stops |
+| `-p 8000:8000` | Port mapping: host 8000 → container 8000 |
+| `--name copilot` | A name to refer to it |
+| `-d` | Detached: run in the background |
+| `-e KEY=value` | Set an environment variable (override settings) |
+
+Verified results:
+
+```
+NAMES     STATUS                                     PORTS
+copilot   Up Less than a second (health: starting)   0.0.0.0:8000->8000/tcp, [::]:8000->8000/tcp
+
+> docker exec copilot whoami
+app
+```
+
+| Health status | Meaning |
+| --- | --- |
+| `health: starting` | No check has completed yet (first check after ~30 s) |
+| `healthy` | Last check passed |
+| `unhealthy` | 3 checks in a row failed |
+
+- `/ready` showed `"env":"prod"`: from the image's `ENV`, not `.env`.
+- `-e APP_ENV=staging` → same image, different config (12-factor).
+- `-e APP_ENV=production` → container exits with the validation error (fail fast).
+
+### 7.4 `docker-compose.yml`
+
+```yaml
+# Local stack. Later phases add services here (Postgres + pgvector, Redis, tracing).
+services:
+  api:
+    build: .
+    image: customer-support-copilot:local
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+```
+
+`docker compose up --build` / `docker compose down`. `env_file` passes `.env`
+at **run time**; it is never copied into the image.
+
+### 7.5 `.github/workflows/ci.yml`
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-test:
+    name: Lint and test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Check formatting
+        run: uv run ruff format --check .
+
+      - name: Run tests
+        run: uv run pytest -v
+
+  docker:
+    name: Build and smoke-test the image
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+
+      - name: Build the image
+        run: docker build -t customer-support-copilot:ci .
+
+      - name: Start the container and wait for /health
+        run: |
+          docker run -d --name copilot -p 8000:8000 customer-support-copilot:ci
+          for attempt in $(seq 1 20); do
+            if curl -fsS http://localhost:8000/health; then
+              echo " -> healthy"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Container never became healthy. Logs:"
+          docker logs copilot
+          exit 1
+```
+
+| Part | Meaning |
+| --- | --- |
+| `on:` | Runs on pushes to main and on pull requests |
+| `jobs:` | Each job runs on a fresh VM |
+| `uses:` | A ready-made action (checkout, setup-uv) |
+| `uv sync --locked` | Fails if `uv.lock` is out of date with `pyproject.toml` |
+| `ruff format --check` | Fails on unformatted files without changing them |
+| `needs:` | Docker job runs only if lint and tests pass |
+| Smoke test | Starts the real container and polls `/health` for 20 s |
+| `curl -fsS` | Fail on HTTP errors, silent, show errors |
+
+**Result:** both jobs green ✓. README badge:
+
+```markdown
+![CI](https://github.com/<your-username>/customer_support_ecommerce/actions/workflows/ci.yml/badge.svg)
+```
+
+### Interview questions: Step 7
+
+**Q1. Why install dependencies before copying `src/` in the Dockerfile?**
+
+<details><summary>Model answer</summary>
+
+Layer caching. Docker reuses a layer only if it and everything before it are
+unchanged. Code changes often and dependencies rarely, so copying the lock file
+first means code changes reuse the cached dependency layer and rebuilds take
+seconds instead of re-downloading every package.
+</details>
+
+**Q2. Why run the container as a non-root user?**
+
+<details><summary>Model answer</summary>
+
+Least privilege. If the app is compromised, the attacker only gets an
+unprivileged user, which limits what they can modify and makes escaping to the
+host harder.
+</details>
+
+**Q3. Why is `.env` in `.dockerignore`, and how does the container get settings?**
+
+<details><summary>Model answer</summary>
+
+Images are pushed and shared, so a baked-in `.env` would leak secrets to anyone
+who can pull the image. Configuration and secrets are injected at run time as
+environment variables (`-e`, `env_file`, or a secret manager), so one image
+works in every environment.
+</details>
+
+**Q4. Tests pass in CI. Why also smoke-test the container?**
+
+<details><summary>Model answer</summary>
+
+Tests check the code, not the package. The image could still fail to start
+(missing file, wrong command or module path, missing dependency). The smoke test
+runs the real container and checks `/health` before anything is deployed.
+</details>
+
+**Q5. Why does CI use `uv sync --locked`?**
+
+<details><summary>Model answer</summary>
+
+It fails if `uv.lock` doesn't match `pyproject.toml` (someone edited dependencies
+without locking), guaranteeing that CI, Docker and developers all use the same
+locked versions.
+</details>
+
+**Q6. What is a multi-stage build?**
+
+<details><summary>Model answer</summary>
+
+A Dockerfile with several `FROM` stages: build tools are used in an early stage
+and only the built result is copied into a clean final stage. The final image is
+smaller and has fewer tools an attacker could use.
+</details>
+
+**Q7. Container vs virtual machine?**
+
+<details><summary>Model answer</summary>
+
+A VM virtualises hardware and runs a full guest OS (heavy, slow to start). A
+container shares the host's kernel and isolates processes and filesystems,
+packaging only the app and its dependencies (light, starts in seconds).
+</details>
+
+---
+
 ## All mistakes and fixes
 
 | # | Problem | Cause | Fix | Lesson |
@@ -2099,6 +2452,9 @@ class can satisfy the interface without knowing it exists.
 | 18 | Thought LLMs have a 4,000-character limit | Concept confusion | Modern models take very long inputs | The limit is our guardrail: cost (denial of wallet), latency, abuse. |
 | 19 | Said injection is only for swapping models | Missed the main benefit | Testability: fakes with no cost or network, simulated outages | Dependency injection = testability + flexibility. |
 | 20 | No idea why routes are thin / why `prompt_version` is returned | New concepts | See Step 6 Q2 and Q4 | Separation of concerns; an LLM answer depends on prompt + model, not just code. |
+| 21 | 4 chat tests failed with 503 | `.env` still had `APP_LLM_PROVIDER=anthropic`; tests read the developer's `.env` | `tests/conftest.py` autouse fixture sets all `APP_*` env vars and clears the settings cache | Tests must control all their inputs; prove it by running with a "bad" `.env`. |
+| 22 | Empty message returned 503 instead of 422 | Dependencies are resolved before body validation; the broken LLM factory failed first | Planned: create the LLM client once at startup | Per-request construction hides config errors; fail fast at startup. |
+| 23 | Didn't know the Step 7 quiz answers | Skimmed the explanation tables | See Step 7 interview questions | Read the "why" column of every table; it is the interview answer. |
 
 ---
 
@@ -2116,6 +2472,14 @@ class can satisfy the interface without knowing it exists.
 | Which Python is running? | `uv run python -c "import sys; print(sys.executable)"` |
 | Show folder tree (Windows) | `tree src /F` |
 | Show a file's saved contents (PowerShell) | `Get-Content <path>` |
+| Build a Docker image | `docker build -t customer-support-copilot:0.1.0 .` |
+| Run a container | `docker run --rm -p 8000:8000 --name copilot customer-support-copilot:0.1.0` |
+| Run in the background | add `-d` |
+| Running containers (compact) | `docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"` |
+| Run a command in a container | `docker exec copilot whoami` |
+| Container logs / stop | `docker logs copilot` / `docker stop copilot` |
+| Check an image's health check | `docker inspect --format "{{json .Config.Healthcheck}}" <image>` |
+| Start / stop the compose stack | `docker compose up --build` / `docker compose down` |
 | Move a folder (PowerShell) | `Move-Item <from> <to>` |
 | Create an empty file (PowerShell) | `New-Item <path> -ItemType File` |
 | Copy a file (PowerShell) | `Copy-Item .env.example .env` |
@@ -2144,5 +2508,12 @@ class can satisfy the interface without knowing it exists.
   thin; logic lives in services so evaluation scripts and the MCP server can reuse it."
 - "Every response and log line carries the **model and prompt version**, because an
   LLM answer depends on those as much as on the code."
+- "The app ships as a **multi-stage Docker image**: dependencies cached in their own
+  layer, no build tools in the final image, runs as a **non-root user**, has a
+  **health check**, and gets configuration at run time, never baked-in secrets."
+- "**CI** on every push: lint, format check, 21 tests with `uv sync --locked`, then
+  builds the image and **smoke-tests** the running container's `/health`."
+- "Tests are **isolated from local configuration** with an autouse pytest fixture,
+  so they give the same result on any laptop and in CI."
 - "I hit **environment drift**: tests ran under a global Python. I fixed it by always
   running through `uv run` and pinning Python with `.python-version`."
