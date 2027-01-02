@@ -13,7 +13,9 @@ def test_defaults_are_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.llm_provider == "fake"
 
 
-def test_environment_variable_overrides_default(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_environment_variable_overrides_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("APP_ENV", "prod")
 
     settings = Settings(_env_file=None)

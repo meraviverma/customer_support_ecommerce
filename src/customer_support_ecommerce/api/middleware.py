@@ -19,7 +19,11 @@ MAX_REQUEST_ID_LENGTH = 64
 
 def _clean_request_id(value: str | None) -> str:
     """Reuse a caller's id if it is safe; otherwise create a new one."""
-    if value and len(value) <= MAX_REQUEST_ID_LENGTH and value.replace("-", "").isalnum():
+    if (
+        value
+        and len(value) <= MAX_REQUEST_ID_LENGTH
+        and value.replace("-", "").isalnum()
+    ):
         return value
     return uuid.uuid4().hex
 

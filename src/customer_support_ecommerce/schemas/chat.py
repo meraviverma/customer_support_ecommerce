@@ -14,7 +14,9 @@ class ChatRequest(BaseModel):
         min_length=1, max_length=64, description="Conversation id chosen by the client."
     )
     message: str = Field(
-        min_length=1, max_length=MAX_MESSAGE_CHARS, description="The customer's message."
+        min_length=1,
+        max_length=MAX_MESSAGE_CHARS,
+        description="The customer's message.",
     )
 
 

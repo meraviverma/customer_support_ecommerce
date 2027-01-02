@@ -1,0 +1,9 @@
+# Local stack. Later phases add services here (Postgres + pgvector, Redis, tracing).
+services:
+  api:
+    build: .
+    image: customer-support-copilot:local
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env

@@ -190,13 +190,13 @@ PEP 8 is Python's official style guide. Imports go at the top in **three
 groups separated by a blank line**:
 
 ```python
-import json                      # 1. standard library (comes with Python)
+import json  # 1. standard library (comes with Python)
 import logging
 
-import pytest                    # 2. third-party packages (installed with uv)
+import pytest  # 2. third-party packages (installed with uv)
 from fastapi import FastAPI
 
-from customer_support_ecommerce.main import create_app   # 3. your own code
+from customer_support_ecommerce.main import create_app  # 3. your own code
 ```
 
 **Why:** a reader sees at a glance what a file depends on. `uv run ruff check --fix .`
@@ -281,16 +281,14 @@ directory, so packaging mistakes are caught early.
 Look at this function:
 
 ```python
-def build_reply(order, days):
-    ...
+def build_reply(order, days): ...
 ```
 
 Is `order` a string id or an object? Is `days` a number or text? You have to
 read the whole function (or guess). Now:
 
 ```python
-def build_reply(order_id: str, days: int) -> str:
-    ...
+def build_reply(order_id: str, days: int) -> str: ...
 ```
 
 The signature tells you everything. **Type hints are documentation that tools
@@ -429,8 +427,8 @@ handlers to accept a general `Exception`.
 ### 2.7 Keyword arguments
 
 ```python
-llm.generate(system=SYSTEM_PROMPT, user=request.message)   # clear
-llm.generate(SYSTEM_PROMPT, request.message)               # which is which?
+llm.generate(system=SYSTEM_PROMPT, user=request.message)  # clear
+llm.generate(SYSTEM_PROMPT, request.message)  # which is which?
 ```
 
 Both parameters are strings, so swapping them by accident would not raise any
@@ -627,7 +625,7 @@ child defines *what*.
 ```python
 class ChatService:
     def __init__(self, llm: LLMClient) -> None:
-        self._llm = llm      # ChatService HAS an LLM
+        self._llm = llm  # ChatService HAS an LLM
 ```
 
 `ChatService` doesn't inherit from an LLM; it **holds** one. This is
@@ -714,6 +712,7 @@ class LLMResult:
         self.model = model
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
+
     # ...plus __repr__ for printing, __eq__ for comparing...
 ```
 
@@ -858,8 +857,7 @@ Our project:
 class LLMClient(Protocol):
     """Anything with this async `generate` method can be used as an LLM."""
 
-    async def generate(self, system: str, user: str) -> LLMResult:
-        ...
+    async def generate(self, system: str, user: str) -> LLMResult: ...
 ```
 
 `FakeLLM`, `RecordingLLM` and `DownLLM` (in tests) all satisfy it without
@@ -876,7 +874,7 @@ class LLMClientBase(ABC):
     async def generate(self, system: str, user: str) -> LLMResult: ...
 
 
-class AnthropicLLM(LLMClientBase):   # must inherit explicitly
+class AnthropicLLM(LLMClientBase):  # must inherit explicitly
     async def generate(self, system: str, user: str) -> LLMResult: ...
 ```
 
@@ -1066,7 +1064,7 @@ Benefits:
 
 ```python
 if not isinstance(exc, AppError):
-    raise exc   # not ours: let it continue to the next handler
+    raise exc  # not ours: let it continue to the next handler
 ```
 
 ### 6.8 Common mistakes
@@ -1132,6 +1130,8 @@ is exactly the same as:
 
 ```python
 def slow_square(n): ...
+
+
 slow_square = timed(slow_square)
 ```
 
@@ -1436,11 +1436,11 @@ global".
 ### 9.4 In our project
 
 ```python
-token = request_id_ctx.set(request_id)   # at the start of a request
+token = request_id_ctx.set(request_id)  # at the start of a request
 try:
-    ...                                  # all logging inside sees this id
+    ...  # all logging inside sees this id
 finally:
-    request_id_ctx.reset(token)          # always clean up
+    request_id_ctx.reset(token)  # always clean up
 ```
 
 The `finally` guarantees the id never leaks into unrelated work.
@@ -1760,7 +1760,11 @@ class ChatRequest(BaseModel):
 print(ChatRequest(session_id="s1", message="  Where is my order?  "))
 print(ChatRequest.model_validate({"session_id": "s1", "message": "Hi"}).model_dump())
 
-for bad in [{"session_id": "s1", "message": "   "}, {"session_id": "s1"}, {"session_id": 5, "message": "Hi"}]:
+for bad in [
+    {"session_id": "s1", "message": "   "},
+    {"session_id": "s1"},
+    {"session_id": 5, "message": "Hi"},
+]:
     try:
         ChatRequest.model_validate(bad)
     except ValidationError as error:
@@ -1879,7 +1883,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Typed, validated configuration. Invalid values fail at startup."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_prefix="APP_", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_prefix="APP_", extra="ignore"
+    )
 
     app_name: str = "customer-support-copilot"
     env: Literal["local", "dev", "staging", "prod"] = "local"
@@ -2079,9 +2085,11 @@ replaces the real dependency without touching the route.
 
 ```python
 class RequestContextMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+    async def dispatch(
+        self, request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
         # BEFORE the route runs: assign request id, start timer
-        response = await call_next(request)   # run the route (and inner layers)
+        response = await call_next(request)  # run the route (and inner layers)
         # AFTER: add header, write access log
         return response
 ```
@@ -2400,7 +2408,7 @@ instead of creating them itself.
 
 ```python
 class ChatService:
-    def __init__(self, llm: LLMClient) -> None:   # injected
+    def __init__(self, llm: LLMClient) -> None:  # injected
         self._llm = llm
 ```
 
@@ -2506,11 +2514,11 @@ every machine and in CI. They let you change code **confidently**.
 
 ```python
 def test_health_returns_ok() -> None:
-    client = TestClient(create_app())          # Arrange: set up
+    client = TestClient(create_app())  # Arrange: set up
 
-    response = client.get("/health")           # Act: do one thing
+    response = client.get("/health")  # Act: do one thing
 
-    assert response.status_code == 200         # Assert: check the result
+    assert response.status_code == 200  # Assert: check the result
     assert response.json() == {"status": "ok"}
 ```
 
@@ -2597,7 +2605,7 @@ Bugs hide at the edges of limits. For `min_length=1, max_length=4000` test:
 ### 18.11 Security tests
 
 ```python
-assert "hunter2" not in response.text   # internals never leak
+assert "hunter2" not in response.text  # internals never leak
 ```
 
 A test can prove a security property, and keep proving it after every change.
@@ -2786,7 +2794,11 @@ Our defence:
 
 ```python
 def _clean_request_id(value: str | None) -> str:
-    if value and len(value) <= MAX_REQUEST_ID_LENGTH and value.replace("-", "").isalnum():
+    if (
+        value
+        and len(value) <= MAX_REQUEST_ID_LENGTH
+        and value.replace("-", "").isalnum()
+    ):
         return value
     return uuid.uuid4().hex
 ```

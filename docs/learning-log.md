@@ -345,13 +345,13 @@ Expected:
 Group imports in three blocks separated by a blank line:
 
 ```python
-import json                      # 1. standard library
+import json  # 1. standard library
 import logging
 
-import pytest                    # 2. third-party packages
+import pytest  # 2. third-party packages
 from fastapi import FastAPI
 
-from customer_support_ecommerce.main import create_app   # 3. your own package
+from customer_support_ecommerce.main import create_app  # 3. your own package
 ```
 
 `uv run ruff check --fix .` sorts and groups imports automatically.
@@ -439,7 +439,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Typed, validated configuration. Invalid values fail at startup."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_prefix="APP_", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_prefix="APP_", extra="ignore"
+    )
 
     app_name: str = "customer-support-copilot"
     env: Literal["local", "dev", "staging", "prod"] = "local"
@@ -552,7 +554,11 @@ def create_app() -> FastAPI:
 
     @app.get("/ready")
     async def ready() -> dict[str, str]:
-        return {"status": "ready", "env": settings.env, "llm_provider": settings.llm_provider}
+        return {
+            "status": "ready",
+            "env": settings.env,
+            "llm_provider": settings.llm_provider,
+        }
 
     return app
 
@@ -608,7 +614,9 @@ def test_defaults_are_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.llm_provider == "fake"
 
 
-def test_environment_variable_overrides_default(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_environment_variable_overrides_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("APP_ENV", "prod")
 
     settings = Settings(_env_file=None)
@@ -844,7 +852,11 @@ MAX_REQUEST_ID_LENGTH = 64
 
 def _clean_request_id(value: str | None) -> str:
     """Reuse a caller's id if it is safe; otherwise create a new one."""
-    if value and len(value) <= MAX_REQUEST_ID_LENGTH and value.replace("-", "").isalnum():
+    if (
+        value
+        and len(value) <= MAX_REQUEST_ID_LENGTH
+        and value.replace("-", "").isalnum()
+    ):
         return value
     return uuid.uuid4().hex
 
@@ -1240,7 +1252,11 @@ MAX_REQUEST_ID_LENGTH = 64
 
 def _clean_request_id(value: str | None) -> str:
     """Reuse a caller's id if it is safe; otherwise create a new one."""
-    if value and len(value) <= MAX_REQUEST_ID_LENGTH and value.replace("-", "").isalnum():
+    if (
+        value
+        and len(value) <= MAX_REQUEST_ID_LENGTH
+        and value.replace("-", "").isalnum()
+    ):
         return value
     return uuid.uuid4().hex
 
@@ -1528,7 +1544,9 @@ class ChatRequest(BaseModel):
         min_length=1, max_length=64, description="Conversation id chosen by the client."
     )
     message: str = Field(
-        min_length=1, max_length=MAX_MESSAGE_CHARS, description="The customer's message."
+        min_length=1,
+        max_length=MAX_MESSAGE_CHARS,
+        description="The customer's message.",
     )
 
 
