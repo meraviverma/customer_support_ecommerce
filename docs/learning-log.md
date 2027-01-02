@@ -21,6 +21,7 @@ interview questions with model answers.
 - [Step 3: Configuration from environment variables](#step-3-configuration-from-environment-variables)
 - [Step 4: Structured logging with request ids](#step-4-structured-logging-with-request-ids)
 - [Step 5: Error handling](#step-5-error-handling)
+- [Step 6: Chat endpoint with an LLM interface](#step-6-chat-endpoint-with-an-llm-interface)
 - [All mistakes and fixes](#all-mistakes-and-fixes)
 - [Command cheat sheet](#command-cheat-sheet)
 - [Interview talking points](#interview-talking-points)
@@ -1440,6 +1441,622 @@ and describe what goes wrong. That is the reason.
 
 ---
 
+## Step 6: Chat endpoint with an LLM interface
+
+### Goal
+
+Build `POST /v1/chat`, the endpoint customers talk to, with a **fake LLM** behind
+it, so the whole flow works and is tested with no API key and no cost. Adding a
+real model later means **one new class and one setting change**.
+
+### Architecture: layers
+
+```
+HTTP request  POST /v1/chat  {"session_id": "s1", "message": "Where is my order?"}
+     │
+     ▼
+┌──────────────────────┐
+│ ROUTE (api/routes)    │  HTTP only: validate input (schema), call the service
+└──────────┬───────────┘
+           │ ChatRequest
+           ▼
+┌──────────────────────┐
+│ SERVICE (services)    │  Business logic: prompt, LLM call, latency,
+│ ChatService           │  token logging, build the response
+└──────────┬───────────┘
+           │ generate(system, user)
+           ▼
+┌──────────────────────┐
+│ LLMClient (interface) │  "anything with an async generate() method"
+└──────────┬───────────┘
+     ┌─────┴──────────────┬───────────────────┐
+     ▼                    ▼                   ▼
+  FakeLLM            AnthropicLLM        HuggingFaceLLM
+  (now)              (Phase 1)           (Phase 1)
+```
+
+Each layer knows only the one below it. The route doesn't know about LLMs; the
+service doesn't know *which* LLM it uses.
+
+### Folder structure after Step 6
+
+```
+src/customer_support_ecommerce/
+├── main.py                    # wiring only
+├── api/
+│   ├── __init__.py
+│   ├── deps.py                # dependency injection
+│   ├── middleware.py
+│   └── routes/
+│       ├── __init__.py
+│       ├── chat.py
+│       └── health.py
+├── core/
+│   ├── __init__.py, config.py, errors.py, logging.py
+├── schemas/
+│   ├── __init__.py
+│   └── chat.py
+└── services/
+    ├── __init__.py
+    ├── chat_service.py
+    ├── prompts.py
+    └── llm/
+        ├── __init__.py
+        ├── base.py
+        ├── fake.py
+        └── factory.py
+```
+
+Every folder needs an empty `__init__.py`.
+
+### 6.1 Schemas: `schemas/chat.py`
+
+```python
+"""Request and response contracts for the chat endpoint."""
+
+from pydantic import BaseModel, ConfigDict, Field
+
+MAX_MESSAGE_CHARS = 4000
+
+
+class ChatRequest(BaseModel):
+    """What a client sends: a conversation id and the customer's message."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    session_id: str = Field(
+        min_length=1, max_length=64, description="Conversation id chosen by the client."
+    )
+    message: str = Field(
+        min_length=1, max_length=MAX_MESSAGE_CHARS, description="The customer's message."
+    )
+
+
+class ChatResponse(BaseModel):
+    """The answer plus metadata used for debugging and cost tracking."""
+
+    session_id: str
+    answer: str
+    model: str = Field(description="Which model produced the answer.")
+    prompt_version: str = Field(description="Which system prompt version was used.")
+    latency_ms: int
+```
+
+| Part | Why |
+| --- | --- |
+| `max_length=4000` | **Our own guardrail, not a model limit** (modern LLMs take very long inputs). Caps cost per request (prevents **denial of wallet**), protects latency, limits abuse and room for hidden prompt injection. Real support messages are short. |
+| `min_length=1` | Don't pay for empty messages. |
+| `str_strip_whitespace=True` | Trims first, so `"   "` becomes `""` and is rejected. |
+| `session_id` | Groups messages into a conversation (used for memory later). |
+| `model`, `prompt_version`, `latency_ms` | Trace any answer to what produced it, and how long it took. |
+| `description=` | Appears in `/docs`; the API documents itself. |
+
+### 6.2 The interface: `services/llm/base.py`
+
+```python
+"""The interface every LLM provider implements.
+
+Business code depends only on this interface, never on a vendor SDK, so a
+provider can be swapped (Anthropic, Hugging Face, a fake for tests) by adding
+one class and changing one setting.
+"""
+
+from dataclasses import dataclass
+from typing import Protocol
+
+
+@dataclass(frozen=True)
+class LLMResult:
+    """A model's reply plus the metadata we log and return."""
+
+    text: str
+    model: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+class LLMClient(Protocol):
+    """Anything with this async `generate` method can be used as an LLM."""
+
+    async def generate(self, system: str, user: str) -> LLMResult:
+        """Return the model's reply to one user message under a system prompt."""
+        ...
+```
+
+| Concept | Explanation |
+| --- | --- |
+| **`Protocol`** | Describes what something *can do*, not what it *is*. Any class with a matching `async generate(system, user) -> LLMResult` counts as an `LLMClient`, **without inheriting** from it (**structural typing**, "duck typing with type checking"). |
+| **Dependency Inversion** (the D in SOLID) | Business code depends on an interface, not on a vendor SDK. Enables swapping providers, fallbacks, routing and fakes. |
+| `...` | The Protocol only declares the method; it never implements it. |
+| `@dataclass(frozen=True)` | Auto-generates `__init__` and `__repr__`; `frozen` makes the result **immutable**. |
+| Token counts | Cost = input tokens × price + output tokens × price. Recorded on every call for cost tracking. |
+
+### 6.3 The fake: `services/llm/fake.py`
+
+```python
+"""A deterministic stand-in for a real LLM."""
+
+from customer_support_ecommerce.services.llm.base import LLMResult
+
+
+class FakeLLM:
+    """No API key, no cost, no network; the same input always gives the same output."""
+
+    model_name = "fake-llm"
+
+    async def generate(self, system: str, user: str) -> LLMResult:
+        text = f"[fake answer] You asked: {user}"
+        return LLMResult(
+            text=text,
+            model=self.model_name,
+            input_tokens=len(system.split()) + len(user.split()),
+            output_tokens=len(text.split()),
+        )
+```
+
+`FakeLLM` doesn't inherit from `LLMClient`: having the right method is enough.
+**Deterministic** = same input, same output, so tests never randomly fail.
+
+### 6.4 The factory: `services/llm/factory.py`
+
+```python
+"""Build the LLM client chosen in the settings."""
+
+from customer_support_ecommerce.core.config import Settings
+from customer_support_ecommerce.core.errors import LLMUnavailableError
+from customer_support_ecommerce.services.llm.base import LLMClient
+from customer_support_ecommerce.services.llm.fake import FakeLLM
+
+
+def build_llm_client(settings: Settings) -> LLMClient:
+    """Return the LLM client selected by APP_LLM_PROVIDER."""
+    if settings.llm_provider == "fake":
+        return FakeLLM()
+    # Real providers (Anthropic, Hugging Face) are added in Phase 1.
+    raise LLMUnavailableError(
+        f"LLM provider '{settings.llm_provider}' is not available yet."
+    )
+```
+
+**Factory pattern:** one function decides which class to create, driven by
+config. An unknown provider raises `LLMUnavailableError`, which Step 5 turns
+into a clean **503**.
+
+### 6.5 Versioned prompts: `services/prompts.py`
+
+```python
+"""Versioned prompts.
+
+Prompts are code: versioned, reviewed and tested. The version is returned in
+every response and logged, so we always know which prompt produced an answer.
+"""
+
+SYSTEM_PROMPT_VERSION = "support-v0.1"
+
+SYSTEM_PROMPT = """You are the customer support assistant for ShopKart, an online store.
+Answer politely and briefly. If you do not know the answer, say so and offer to
+connect the customer with a human agent. Never invent order details or policies."""
+```
+
+- A one-word prompt change can change thousands of answers; the version in every
+  log line shows which change caused what.
+- The prompt has the first safety instructions: admit not knowing, hand off to a
+  human, never invent orders or policies (a first defence against hallucination).
+
+### 6.6 The service: `services/chat_service.py`
+
+```python
+"""Business logic for answering a customer message.
+
+Routes stay thin (HTTP in, HTTP out); the real work happens here, so it can be
+tested without HTTP and reused later by evaluation scripts or an MCP server.
+"""
+
+import logging
+import time
+
+from customer_support_ecommerce.schemas.chat import ChatRequest, ChatResponse
+from customer_support_ecommerce.services.llm.base import LLMClient
+from customer_support_ecommerce.services.prompts import (
+    SYSTEM_PROMPT,
+    SYSTEM_PROMPT_VERSION,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class ChatService:
+    """Answers customer messages using whichever LLM it is given."""
+
+    def __init__(self, llm: LLMClient) -> None:
+        self._llm = llm
+
+    async def answer(self, request: ChatRequest) -> ChatResponse:
+        start = time.perf_counter()
+        result = await self._llm.generate(system=SYSTEM_PROMPT, user=request.message)
+        latency_ms = int((time.perf_counter() - start) * 1000)
+
+        logger.info(
+            "chat_answered",
+            extra={
+                "fields": {
+                    "session_id": request.session_id,
+                    "model": result.model,
+                    "prompt_version": SYSTEM_PROMPT_VERSION,
+                    "input_tokens": result.input_tokens,
+                    "output_tokens": result.output_tokens,
+                    "latency_ms": latency_ms,
+                }
+            },
+        )
+        return ChatResponse(
+            session_id=request.session_id,
+            answer=result.text,
+            model=result.model,
+            prompt_version=SYSTEM_PROMPT_VERSION,
+            latency_ms=latency_ms,
+        )
+```
+
+| Part | Why |
+| --- | --- |
+| `__init__(self, llm: LLMClient)` | **Dependency injection:** the service is *given* its LLM. Production passes a real model; tests pass fakes. |
+| `self._llm` | Underscore = private attribute. |
+| `system=..., user=...` | Keyword arguments: clear, can't be swapped by mistake (both are strings). |
+| `chat_answered` log line | Model, prompt version, tokens, latency per answer: raw data for cost and quality dashboards. The request id is added automatically (Step 4). |
+| No HTTP code | Reusable by eval scripts, workers and the MCP server (**separation of concerns**). |
+
+### 6.7 Dependency injection: `api/deps.py`
+
+```python
+"""Dependencies: how routes get the objects they need.
+
+Tests replace these with `app.dependency_overrides`, so a route can run with a
+fake LLM without changing the route's code.
+"""
+
+from typing import Annotated
+
+from fastapi import Depends
+
+from customer_support_ecommerce.core.config import Settings, get_settings
+from customer_support_ecommerce.services.chat_service import ChatService
+from customer_support_ecommerce.services.llm.factory import build_llm_client
+
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+
+def get_chat_service(settings: SettingsDep) -> ChatService:
+    """Build the chat service with the configured LLM."""
+    return ChatService(llm=build_llm_client(settings))
+
+
+ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]
+```
+
+- **`Depends`:** when a route has a `ChatServiceDep` parameter, FastAPI calls
+  `get_chat_service()`, which needs `SettingsDep`, so it calls `get_settings()`
+  first. FastAPI resolves the whole chain.
+- **`Annotated[ChatService, Depends(...)]`:** the type is `ChatService`; the way
+  to get one is `Depends(get_chat_service)`. Defined once, reused in every route.
+- **Tests:** `app.dependency_overrides[get_chat_service] = ...` swaps in a fake
+  with no change to the route.
+
+### 6.8 Routes
+
+`api/routes/health.py` (moved out of `main.py`):
+
+```python
+"""Liveness and readiness endpoints."""
+
+from fastapi import APIRouter
+
+from customer_support_ecommerce.api.deps import SettingsDep
+
+router = APIRouter(tags=["health"])
+
+
+@router.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@router.get("/ready")
+async def ready(settings: SettingsDep) -> dict[str, str]:
+    return {
+        "status": "ready",
+        "env": settings.env,
+        "llm_provider": settings.llm_provider,
+    }
+```
+
+`api/routes/chat.py`:
+
+```python
+"""Chat endpoint, versioned under /v1 so the contract can change later
+without breaking existing clients."""
+
+from fastapi import APIRouter
+
+from customer_support_ecommerce.api.deps import ChatServiceDep
+from customer_support_ecommerce.schemas.chat import ChatRequest, ChatResponse
+
+router = APIRouter(prefix="/v1", tags=["chat"])
+
+
+@router.post("/chat")
+async def chat(request: ChatRequest, service: ChatServiceDep) -> ChatResponse:
+    return await service.answer(request)
+```
+
+| Part | Why |
+| --- | --- |
+| `APIRouter` | A group of related routes, added with `include_router`. |
+| `prefix="/v1"` | **API versioning:** a breaking change goes to `/v2` while `/v1` keeps working. |
+| `tags=[...]` | Groups endpoints in `/docs`. |
+| `request: ChatRequest` | Body is validated before our code runs (bad input → 422). |
+| One line of logic | **Thin route:** HTTP in, HTTP out. |
+
+### 6.9 `main.py`: wiring only
+
+```python
+"""Application entry point."""
+
+from fastapi import FastAPI
+
+from customer_support_ecommerce.api.middleware import RequestContextMiddleware
+from customer_support_ecommerce.api.routes import chat, health
+from customer_support_ecommerce.core.config import get_settings
+from customer_support_ecommerce.core.errors import register_error_handlers
+from customer_support_ecommerce.core.logging import configure_logging
+
+
+def create_app() -> FastAPI:
+    """Build and return the FastAPI application."""
+    settings = get_settings()
+    configure_logging(settings.log_level, settings.log_json)
+
+    app = FastAPI(title=settings.app_name, version="0.1.0")
+    app.add_middleware(RequestContextMiddleware)
+    register_error_handlers(app)
+    app.include_router(health.router)
+    app.include_router(chat.router)
+    return app
+
+
+app = create_app()
+```
+
+### 6.10 Tests
+
+`tests/test_chat.py`:
+
+```python
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from customer_support_ecommerce.api.deps import get_chat_service
+from customer_support_ecommerce.core.errors import LLMUnavailableError
+from customer_support_ecommerce.main import create_app
+from customer_support_ecommerce.services.chat_service import ChatService
+from customer_support_ecommerce.services.llm.base import LLMResult
+from customer_support_ecommerce.services.prompts import SYSTEM_PROMPT_VERSION
+
+
+class RecordingLLM:
+    """A fake LLM that remembers what it was asked."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    async def generate(self, system: str, user: str) -> LLMResult:
+        self.calls.append((system, user))
+        return LLMResult(text="Your order ships tomorrow.", model="recording-llm")
+
+
+class DownLLM:
+    """A fake LLM whose provider is unavailable."""
+
+    async def generate(self, system: str, user: str) -> LLMResult:
+        raise LLMUnavailableError("The model provider is not responding.")
+
+
+def _app_with_llm(llm: RecordingLLM | DownLLM) -> FastAPI:
+    app = create_app()
+    app.dependency_overrides[get_chat_service] = lambda: ChatService(llm=llm)
+    return app
+
+
+def test_chat_returns_answer_with_metadata() -> None:
+    client = TestClient(create_app())
+
+    response = client.post(
+        "/v1/chat", json={"session_id": "s1", "message": "Where is my order?"}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["session_id"] == "s1"
+    assert "Where is my order?" in body["answer"]
+    assert body["model"] == "fake-llm"
+    assert body["prompt_version"] == SYSTEM_PROMPT_VERSION
+    assert body["latency_ms"] >= 0
+
+
+def test_chat_sends_system_prompt_and_message_to_llm() -> None:
+    llm = RecordingLLM()
+    client = TestClient(_app_with_llm(llm))
+
+    response = client.post("/v1/chat", json={"session_id": "s1", "message": "Hi"})
+
+    assert response.json()["answer"] == "Your order ships tomorrow."
+    system, user = llm.calls[0]
+    assert "ShopKart" in system
+    assert user == "Hi"
+
+
+def test_empty_message_is_rejected() -> None:
+    client = TestClient(create_app())
+
+    response = client.post("/v1/chat", json={"session_id": "s1", "message": ""})
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_whitespace_only_message_is_rejected() -> None:
+    client = TestClient(create_app())
+
+    response = client.post("/v1/chat", json={"session_id": "s1", "message": "   "})
+
+    assert response.status_code == 422
+
+
+def test_oversized_message_is_rejected() -> None:
+    client = TestClient(create_app())
+
+    response = client.post("/v1/chat", json={"session_id": "s1", "message": "x" * 4001})
+
+    assert response.status_code == 422
+
+
+def test_llm_outage_returns_503() -> None:
+    client = TestClient(_app_with_llm(DownLLM()))
+
+    response = client.post("/v1/chat", json={"session_id": "s1", "message": "Hi"})
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "llm_unavailable"
+```
+
+`tests/test_llm_factory.py`:
+
+```python
+import pytest
+
+from customer_support_ecommerce.core.config import Settings
+from customer_support_ecommerce.core.errors import LLMUnavailableError
+from customer_support_ecommerce.services.llm.factory import build_llm_client
+from customer_support_ecommerce.services.llm.fake import FakeLLM
+
+
+def test_fake_provider_builds_fake_llm() -> None:
+    settings = Settings(_env_file=None, llm_provider="fake")
+
+    assert isinstance(build_llm_client(settings), FakeLLM)
+
+
+def test_unimplemented_provider_raises_llm_unavailable() -> None:
+    settings = Settings(_env_file=None, llm_provider="anthropic")
+
+    with pytest.raises(LLMUnavailableError):
+        build_llm_client(settings)
+```
+
+| Technique | Where | Why |
+| --- | --- | --- |
+| **Spy** (test double) | `RecordingLLM` | Proves the system prompt and the user's message are sent to the LLM: checks what went *in*. |
+| **Failing fake** | `DownLLM` | Simulates a provider outage on demand. |
+| `dependency_overrides` | `_app_with_llm()` | Swaps in a fake with no change to the route. |
+| `Settings(..., llm_provider="fake")` | Factory tests | Settings fields can be passed directly. |
+| **Boundary values** | `""`, `"   "`, 4001 chars | Bugs live at the edges of limits. |
+
+Expected: `uv run pytest -v` → **21 passed**.
+
+### 6.11 Try it
+
+Start the server and use `/docs` → `POST /v1/chat` → Try it out:
+
+```json
+{"session_id": "s1", "message": "Where is my order?"}
+```
+
+Response:
+
+```json
+{"session_id": "s1", "answer": "[fake answer] You asked: Where is my order?",
+ "model": "fake-llm", "prompt_version": "support-v0.1", "latency_ms": 0}
+```
+
+The terminal shows two JSON lines with the **same request id**: `chat_answered`
+(model, tokens) and `request` (status, latency).
+
+With `APP_LLM_PROVIDER=anthropic` in `.env` (then restart), the response is a 503:
+
+```json
+{"error": {"code": "llm_unavailable", "message": "LLM provider 'anthropic' is not available yet.", "request_id": "..."}}
+```
+
+### Interview questions: Step 6
+
+**Q1. Why does `ChatService` receive an `LLMClient` instead of creating `AnthropicLLM()` itself?**
+
+<details><summary>Model answer</summary>
+
+So the service doesn't depend on a specific vendor. Tests inject fakes (no cost,
+no network, no API key in CI, can simulate outages), and production can swap
+providers, add fallbacks or route between models without changing business logic.
+</details>
+
+**Q2. Why is the route one line, with all logic in `ChatService`?**
+
+<details><summary>Model answer</summary>
+
+Separation of concerns. The route only handles HTTP. Business logic in the
+service can be reused by other entry points (evaluation scripts, MCP server,
+workers) and tested without HTTP, with no duplicated code that could drift apart.
+</details>
+
+**Q3. Why is there a 4,000-character limit on messages?**
+
+<details><summary>Model answer</summary>
+
+It's our own guardrail, not a model limit. It caps cost per request (prevents
+denial of wallet), protects latency, limits abuse and room for hidden prompt
+injection. Real support messages are short.
+</details>
+
+**Q4. Why return `prompt_version` and `model` in every response?**
+
+<details><summary>Model answer</summary>
+
+An LLM's answer depends on the prompt and the model as much as on the code.
+Recording both lets us trace bad answers to a specific change and roll back,
+compare versions in evaluation, track cost per model, and audit any answer.
+</details>
+
+**Q5. What is a Protocol, and how is it different from inheriting from a base class?**
+
+<details><summary>Model answer</summary>
+
+A Protocol defines an interface structurally: any class with matching methods
+satisfies it, without inheriting from it. A base class (ABC) requires explicit
+inheritance. Protocols keep classes decoupled, e.g. a fake or a third-party
+class can satisfy the interface without knowing it exists.
+</details>
+
+---
+
 ## All mistakes and fixes
 
 | # | Problem | Cause | Fix | Lesson |
@@ -1460,6 +2077,10 @@ and describe what goes wrong. That is the reason.
 | 14 | Copied explanations word for word in quiz answers | Memorising instead of understanding | Practise saying it in own words | Interviewers test understanding. |
 | 15 | Answered "why a generic 500 message" by describing what the middleware does | Answered *what* instead of *why* | Real reason: security (no leaking of secrets and internals) | For "why", imagine the system without it and say what goes wrong. |
 | 16 | Explained log levels only as "normal business" | Missed the operations angle | Log levels drive alerting; errors need stack traces | Logging normal events as errors causes alert fatigue. |
+| 17 | `ImportError: cannot import name 'ChatServiceDep'` (4 test files failed) | `deps.py` edited but not saved | Saved it; turned on VS Code Auto Save | "Cannot import name" = file found, content missing (check the tab for ●). Many tests failing at once = one shared broken import. |
+| 18 | Thought LLMs have a 4,000-character limit | Concept confusion | Modern models take very long inputs | The limit is our guardrail: cost (denial of wallet), latency, abuse. |
+| 19 | Said injection is only for swapping models | Missed the main benefit | Testability: fakes with no cost or network, simulated outages | Dependency injection = testability + flexibility. |
+| 20 | No idea why routes are thin / why `prompt_version` is returned | New concepts | See Step 6 Q2 and Q4 | Separation of concerns; an LLM answer depends on prompt + model, not just code. |
 
 ---
 
@@ -1476,6 +2097,7 @@ and describe what goes wrong. That is the reason.
 | Lint and auto-fix / format | `uv run ruff check --fix .` / `uv run ruff format .` |
 | Which Python is running? | `uv run python -c "import sys; print(sys.executable)"` |
 | Show folder tree (Windows) | `tree src /F` |
+| Show a file's saved contents (PowerShell) | `Get-Content <path>` |
 | Move a folder (PowerShell) | `Move-Item <from> <to>` |
 | Create an empty file (PowerShell) | `New-Item <path> -ItemType File` |
 | Copy a file (PowerShell) | `Copy-Item .env.example .env` |
@@ -1498,5 +2120,11 @@ and describe what goes wrong. That is the reason.
   Expected errors are handled by exception handlers; bugs are caught in middleware,
   logged with full stack traces and returned as a **generic 500**, so internals never
   leak. A test proves a secret in an exception message never reaches the client."
+- "The chat service depends on an **`LLMClient` Protocol**, not a vendor SDK. Tests
+  inject fakes (a spy that records calls, a fake that simulates an outage), and adding
+  Claude or a Hugging Face model is one new class plus a config change. Routes are
+  thin; logic lives in services so evaluation scripts and the MCP server can reuse it."
+- "Every response and log line carries the **model and prompt version**, because an
+  LLM answer depends on those as much as on the code."
 - "I hit **environment drift**: tests ran under a global Python. I fixed it by always
   running through `uv run` and pinning Python with `.python-version`."
